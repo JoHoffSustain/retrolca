@@ -1,0 +1,338 @@
+# A Jython script for a screening LCC of generated routes. Run it in
+# openLCA under Tools > Developer tools > Python, with the database open.
+#
+# BACK UP THE DATABASE BEFORE YOU RUN THIS WITH DRY_RUN = False, and close
+# and reopen the database afterwards, as openLCA caches what it has read.
+#
+# What it does and why
+# --------------------
+# openLCA reads the cost of an exchange only when that exchange has a
+# currency, product inputs count as costs and product outputs as revenues,
+# and the price of a linked provider is never used. Summing a chain in
+# which every process carries revenues therefore gives added value or
+# turnover, not costs.
+#
+# For the raw material and energy cost of a route, every flow is priced
+# exactly once, where the foreground buys it from the background:
+#
+#   background processes                   no costs at all
+#   foreground input from the background   cost = amount x price
+#   foreground input from the foreground   no cost (it is made, not bought)
+#   foreground outputs                     no revenue
+#
+# The total net costs of the product system are then the purchase bill per
+# functional unit, and in the contribution tree each foreground node shows
+# the production cost of that intermediate. This holds for any number of
+# steps.
+#
+# Not included: labour, capital, overhead, waste fees, margin.
+#
+# The price is read from the description of the flow, which is where it
+# stays after the exchange prices have been deleted. Both notations are
+# accepted:
+#
+#   price: 0.74 EUR2005
+#   Price: 0.74 EUR/kg
+#
+# The price is per reference unit of the flow, so the amount is converted
+# to that unit before it is multiplied.
+#
+# Run it after the routes are generated, cleaned up and relinked, as the
+# decision "bought or made" depends on the final providers.
+
+import re
+
+from org.openlca.core.database import NativeSql
+
+# ---------------------------------------------------------------- settings
+
+# The category path of the generated processes. Everything below it is the
+# foreground; every other process is background. A list is allowed.
+FOREGROUND = "Retrosynthesis"
+
+# Report only. Set to False to write.
+DRY_RUN = True
+
+# Remove the cost information of the background processes as well. The
+# costing is only meaningful when the background carries none.
+CLEAR_BACKGROUND = True
+
+# Price the inputs of a foreground process that have no provider at all,
+# such as a cut-off or a missing reagent. They are bought from outside the
+# model, so they belong in the purchase bill; they are counted separately
+# in the report.
+PRICE_UNLINKED_INPUTS = True
+
+# How the currency of the prices is recognised, lower case, without
+# spaces: both the code and the name of the currency are checked.
+CURRENCY_HINTS = ["eur2005", "eur"]
+
+# How a price is written in a description.
+PRICE_PATTERN = re.compile(
+    r"price\s*[:=]?\s*([0-9]+(?:[.,][0-9]+)?)", re.IGNORECASE)
+
+sql = NativeSql.on(db)  # noqa: F821 - openLCA provides db
+
+ELEMENTARY = 1  # tbl_flows.flow_type, as an ordinal or a string
+
+
+# ---------------------------------------------------------------- helpers
+
+def foreground_paths():
+    paths = FOREGROUND
+    if not isinstance(paths, (list, tuple)):
+        paths = [paths]
+    return [p.lower().rstrip("/") for p in paths if p and p.strip()]
+
+
+def category_paths():
+    """The full path of every category, by id."""
+    names = {}
+    parents = {}
+    def read(r):
+        names[r.getLong(1)] = r.getString(2)
+        parents[r.getLong(1)] = r.getLong(3)
+        return True
+    sql.query("select id, name, f_category from tbl_categories", read)
+
+    paths = {}
+    for cid in names:
+        parts = []
+        current = cid
+        guard = 0
+        while current and current in names and guard < 32:
+            parts.insert(0, names[current])
+            current = parents.get(current)
+            guard += 1
+        paths[cid] = "/".join(parts)
+    return paths
+
+
+def foreground_processes(paths):
+    """The ids of the processes below the foreground categories."""
+    prefixes = foreground_paths()
+    ids = set()
+    def read(r):
+        cid = r.getLong(2)
+        path = paths.get(cid, "")
+        if path:
+            low = path.lower()
+            for prefix in prefixes:
+                if low == prefix or low.startswith(prefix + "/"):
+                    ids.add(r.getLong(1))
+                    break
+        return True
+    sql.query("select id, f_category from tbl_processes", read)
+    return ids
+
+
+def flow_prices():
+    """The price of every flow that documents one, and the flow names."""
+    prices = {}
+    names = {}
+    types = {}
+    def read(r):
+        fid = r.getLong(1)
+        names[fid] = r.getString(2)
+        types[fid] = r.getString(4)
+        text = r.getString(3)
+        if text:
+            match = PRICE_PATTERN.search(text)
+            if match:
+                try:
+                    prices[fid] = float(match.group(1).replace(",", "."))
+                except ValueError:
+                    pass
+        return True
+    sql.query(
+        "select id, name, description, flow_type from tbl_flows", read)
+    return prices, names, types
+
+
+def currency_id():
+    """The id of the currency of the prices, or None."""
+    found = []
+    def read(r):
+        found.append((r.getLong(1), r.getString(2), r.getString(3)))
+        return True
+    try:
+        sql.query("select id, name, code from tbl_currencies", read)
+    except Exception:
+        del found[:]
+        sql.query("select id, name, name from tbl_currencies", read)
+    for cid, name, code in found:
+        for text in [code, name]:
+            if not text:
+                continue
+            flat = text.lower().replace(" ", "")
+            for hint in CURRENCY_HINTS:
+                if flat == hint:
+                    print "Currency: %s (%s)" % (name, code)
+                    return cid
+    print "Currencies in the database: %s" % ", ".join(
+        [str(f[1]) for f in found])
+    return None
+
+
+def exchanges_of(process_ids):
+    """The exchanges of the given processes, as dictionaries."""
+    rows = []
+    def read(r):
+        rows.append({
+            "id": r.getLong(1),
+            "owner": r.getLong(2),
+            "flow": r.getLong(3),
+            "amount": r.getDouble(4),
+            "is_input": r.getInt(5) == 1,
+            "provider": r.getLong(6),
+            "unit_factor": r.getDouble(7),
+            "prop_factor": r.getDouble(8),
+        })
+        return True
+    sql.query(
+        "select e.id, e.f_owner, e.f_flow, e.resulting_amount_value,"
+        " e.is_input, e.f_default_provider,"
+        " u.conversion_factor, fp.conversion_factor"
+        " from tbl_exchanges e"
+        " inner join tbl_units u on u.id = e.f_unit"
+        " inner join tbl_flow_property_factors fp"
+        "   on fp.id = e.f_flow_property_factor",
+        read)
+    return [r for r in rows if r["owner"] in process_ids]
+
+
+def amount_in_reference_unit(row):
+    """The amount in the reference unit of the flow, which the price is for."""
+    prop = row["prop_factor"]
+    if not prop:
+        return None
+    return row["amount"] * row["unit_factor"] / prop
+
+
+# ---------------------------------------------------------------- the run
+
+def main():
+    print "Foreground: %s" % ", ".join(foreground_paths())
+    if DRY_RUN:
+        print "DRY RUN: nothing is written"
+
+    paths = category_paths()
+    fore = foreground_processes(paths)
+    if len(fore) == 0:
+        print "No processes found below the foreground categories"
+        return
+    print "%d foreground process(es)" % len(fore)
+
+    cid = currency_id()
+    if cid is None:
+        print ("ERROR: no currency of the prices found. Create one whose"
+               " code or name is one of %s, or add yours to"
+               " CURRENCY_HINTS, and run again." % ", ".join(
+                   [h.upper() for h in CURRENCY_HINTS]))
+        return
+
+    prices, names, types = flow_prices()
+    print "%d flow(s) document a price" % len(prices)
+
+    rows = exchanges_of(fore)
+    priced, cleared_fore, missing = [], [], {}
+    unlinked = 0
+
+    for row in rows:
+        flow_type = types.get(row["flow"]) or ""
+        if "ELEMENTARY" in str(flow_type).upper():
+            continue  # an emission is not a purchase
+        if not row["is_input"]:
+            cleared_fore.append(row)  # no revenue on any output
+            continue
+        if row["provider"] and row["provider"] in fore:
+            cleared_fore.append(row)  # made in the foreground, not bought
+            continue
+        if not row["provider"]:
+            if not PRICE_UNLINKED_INPUTS:
+                cleared_fore.append(row)
+                continue
+            unlinked += 1
+        price = prices.get(row["flow"])
+        if price is None:
+            name = names.get(row["flow"], str(row["flow"]))
+            missing[name] = missing.get(name, 0) + 1
+            cleared_fore.append(row)
+            continue
+        amount = amount_in_reference_unit(row)
+        if amount is None:
+            continue
+        row["costs"] = amount * price
+        row["price"] = price
+        priced.append(row)
+
+    print "%d input(s) priced, %d of them without a provider" % (
+        len(priced), unlinked)
+    print "%d exchange(s) of the foreground carry no cost" % len(cleared_fore)
+    print "Examples:"
+    for row in priced[:10]:
+        print "  %-44s %10.5f x %8.4f = %10.5f" % (
+            (names.get(row["flow"], "") or "")[:44],
+            amount_in_reference_unit(row), row["price"], row["costs"])
+    if len(missing) > 0:
+        print "%d flow(s) bought by the foreground have no price:" % len(
+            missing)
+        for name in sorted(missing.keys()):
+            print "  %-60s in %d exchange(s)" % (
+                str(name)[:60], missing[name])
+
+    if DRY_RUN:
+        print ("Nothing was written. Check the examples and the flows"
+               " without a price, then set DRY_RUN = False.")
+        return
+    write(priced, cleared_fore, cid, fore)
+
+
+def write(priced, cleared_fore, cid, fore):
+    """Writes the costs of one run in a single transaction."""
+    con = db.createConnection()  # noqa: F821
+    try:
+        con.setAutoCommit(False)
+        set_cost = con.prepareStatement(
+            "update tbl_exchanges set cost_value = ?, cost_formula = null,"
+            " f_currency = ? where id = ?")
+        clear = con.prepareStatement(
+            "update tbl_exchanges set cost_value = null,"
+            " cost_formula = null, f_currency = null where id = ?")
+
+        for row in priced:
+            set_cost.setDouble(1, row["costs"])
+            set_cost.setLong(2, cid)
+            set_cost.setLong(3, row["id"])
+            set_cost.addBatch()
+        set_cost.executeBatch()
+
+        for row in cleared_fore:
+            clear.setLong(1, row["id"])
+            clear.addBatch()
+        clear.executeBatch()
+
+        background = 0
+        if CLEAR_BACKGROUND:
+            ids = ", ".join([str(i) for i in fore]) or "0"
+            statement = con.createStatement()
+            background = statement.executeUpdate(
+                "update tbl_exchanges set cost_value = null,"
+                " cost_formula = null, f_currency = null"
+                " where f_owner not in (%s)" % ids)
+            statement.close()
+
+        con.commit()
+        set_cost.close()
+        clear.close()
+        print "Written: %d cost(s), %d cleared in the foreground, %d in the" \
+            " background" % (len(priced), len(cleared_fore), background)
+        print "Close and reopen the database now, as openLCA caches."
+    except Exception, err:  # noqa: E722 - Jython 2.7 syntax
+        con.rollback()
+        print "ERROR, nothing was written: %s" % err
+    finally:
+        con.close()
+
+
+main()
