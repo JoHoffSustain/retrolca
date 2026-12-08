@@ -615,6 +615,17 @@ are counted over the whole run, because a flow that was created for one
 target is matched for the next one. The processes that do not close by
 mass follow the report as warnings, the largest difference first.
 
+A build of five levels with five variants each generates processes by the
+hundred, and a line per process would bury the numbers. Above
+`builder.REPORT_DETAILS` processes in one build, 25 by default, the report
+keeps the numbers and leaves the lines out; the processes that do not
+close are then found by sorting the processes of the build on the
+`Retrosynthesis-Balance-Gap` property in openLCA, and the created
+elementary flows by their `Retrosynthesis-Generated` property. The
+created flows are in any case only listed once, in the report of the
+build that created them, and not again in the reports of the targets
+that follow.
+
 The report can also be written on demand with `builder.log_report()`,
 which resets the counters of the target as the end of a build does.
 

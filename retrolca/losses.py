@@ -131,6 +131,7 @@ class YieldModel:
                 )
         self.index = oipc.ElementaryFlowIndex.of(ctx, flows)
         self.created_flows: list[o.Flow] = []
+        self.__reported = 0  # the created flows that a report listed
         self.matched: dict[str, str] = {}  # SMILES -> name
         self.__cas_cache: dict[str, list[str]] = {}
         self.__warned_no_waste = False
@@ -294,12 +295,13 @@ class YieldModel:
             "; ".join(parts),
         )
 
-    def log_summary(self) -> None:
+    def log_summary(self, details: bool = True) -> None:
         """Reports the elementary flows of the direct emissions.
 
         The numbers are those of the whole run and not of a single target,
         as an elementary flow that was created for one target is matched
-        for the next one.
+        for the next one. Without `details`, the created flows are counted
+        and not listed.
         """
         log.info(
             "Direct emissions: %d substance(s) matched an elementary flow, "
@@ -307,7 +309,20 @@ class YieldModel:
             len(self.matched),
             len(self.created_flows),
         )
-        for f in self.created_flows:
+        # only the flows that were created since the last report, as the
+        # ones before it were listed there already
+        new = self.created_flows[self.__reported :]
+        self.__reported = len(self.created_flows)
+        if not new:
+            return
+        if not details:
+            log.info(
+                "  the %d flow(s) created here are not listed; they carry "
+                "the property Retrosynthesis-Generated in openLCA",
+                len(new),
+            )
+            return
+        for f in new:
             log.info(
                 "  new flow without characterisation factors: '%s' (CAS %s)",
                 f.name,

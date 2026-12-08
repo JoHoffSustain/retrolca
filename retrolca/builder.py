@@ -16,6 +16,16 @@ from .res import Res, nil, unwrap
 
 log = logging.getLogger(__name__)
 
+REPORT_DETAILS = 25
+"""The processes a build can create and still be reported in detail.
+
+The report at the end of a build lists the processes that do not close by
+mass and the elementary flows that were created. Above this many processes
+in one build, it keeps the numbers and leaves the lines out: a build of
+five levels with five variants generates processes by the hundred, and the
+numbers are the part that is read.
+"""
+
 
 def _atoms(counts: dict[str, int]) -> str:
     """Formats atom counts as e.g. 'Na 1, H 2'."""
@@ -471,10 +481,14 @@ class ProcessBuilder:
             "returned no reaction)",
             c.unlinked,
         )
+        formulas = sorted(c.formulas)
+        if len(formulas) > 8:
+            rest = len(formulas) - 8
+            formulas = formulas[:8] + [f"and {rest} more"]
         log.info(
             "Missing reagents: %d process(es), for %s",
             c.reagents,
-            ", ".join(sorted(c.formulas)) if c.formulas else "-",
+            ", ".join(formulas) if formulas else "-",
         )
         log.info("Generic process:  %s", _linked(self.gen_provider))
         log.info("Balancing:        %s", _linked(self.bal_provider))
@@ -485,18 +499,29 @@ class ProcessBuilder:
                 "the balancing process" if self.__waste_is_bal else None,
             ),
         )
+        # five levels with five variants each generate processes by the
+        # hundred, and a line per process would bury the numbers above
+        details = c.processes <= REPORT_DETAILS
         if self.yield_model:
-            self.yield_model.log_summary()
+            self.yield_model.log_summary(details=details)
         if c.unbalanced:
             log.warning(
                 "%d process(es) do not close by mass; the difference is on "
                 "each of them as Retrosynthesis-Balance-Gap",
                 len(c.unbalanced),
             )
-            for name, gap, hint in sorted(c.unbalanced, key=lambda r: -r[1])[
-                :25
-            ]:
-                log.warning("  %.5f kg  %s (%s)", gap, name, hint)
+            if details:
+                for name, gap, hint in sorted(
+                    c.unbalanced, key=lambda r: -r[1]
+                ):
+                    log.warning("  %.5f kg  %s (%s)", gap, name, hint)
+            else:
+                log.warning(
+                    "  not listed, as this build created more than %d "
+                    "processes; sort the processes of the build on "
+                    "Retrosynthesis-Balance-Gap in openLCA to see them",
+                    REPORT_DETAILS,
+                )
         self.__count = _Counters()
 
     @staticmethod
