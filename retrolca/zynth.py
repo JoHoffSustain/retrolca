@@ -8,8 +8,8 @@ from typing import override
 import aizynthfinder.aizynthfinder as ai
 import requests
 
-from .tool import Reaction, RetroTool
 from .res import Res, nil
+from .tool import Reaction, RetroTool
 
 log = logging.getLogger(__name__)
 
@@ -41,6 +41,16 @@ class ZynthTool(RetroTool):
             if reaction:
                 reactions.append(reaction)
         log.info("Found %d reactions", len(reactions))
+        for r in reactions:
+            log.info(
+                "  score=%.4f feasibility=%.4f policy=%s template=%s "
+                "reactants=%s",
+                r.score,
+                r.feasibility,
+                r.policy or "-",
+                r.template or "-",
+                ".".join(r.smiles),
+            )
         return reactions, None
 
 
@@ -50,13 +60,27 @@ def _reaction_of(r: ai.FixedRetroReaction) -> Reaction | None:
     meta = r.metadata
     score = meta.get("policy_probability", 0.0)
     feasibility = meta.get("feasibility", 0.0)
+    policy = meta.get("policy_name")
+    # the template code is only unique within a policy
+    code = meta.get("template_code", meta.get("template"))
+    template = f"{policy}:{code}" if code is not None else None
+    smarts = meta.get("template")
+    if not isinstance(smarts, str) or ">>" not in smarts:
+        smarts = None
     smiles = []
     for reactants in r.reactants:
         for mol in reactants:
             smiles.append(mol.smiles)
     if len(smiles) == 0:
         return None
-    return Reaction(score=score, feasibility=feasibility, smiles=smiles)
+    return Reaction(
+        score=score,
+        feasibility=feasibility,
+        smiles=smiles,
+        policy=policy if isinstance(policy, str) else None,
+        template=template,
+        template_smarts=smarts,
+    )
 
 
 @dataclass

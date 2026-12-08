@@ -7,12 +7,29 @@ from typing import Protocol, override
 
 from retrolca.res import Res
 
+RING_POLICY = "ringbreaker"
+"""Name of the expansion policy that proposes ring-forming reactions."""
+
 
 @dataclass
 class Reaction:
     score: float
     feasibility: float
     smiles: list[str]
+    policy: str | None = None
+    """The expansion policy that proposed this reaction, if known."""
+    template: str | None = None
+    """The reaction template this reaction was derived from, if known.
+
+    Two reactions with the same template describe the same transformation,
+    e.g. the substitution of one chlorine by one alkoxy group.
+    """
+    template_smarts: str | None = None
+    """The reaction SMARTS of the template, if known.
+
+    This allows to apply the same transformation again, to a reactant of
+    the reaction, without asking the retrosynthesis tool for it.
+    """
 
 
 class RetroTool(Protocol):
@@ -71,7 +88,7 @@ class CachingRetroTool(RetroTool):
             close()
 
     def __key_of(self, smiles: str) -> str:
-        raw = f"{self.tool.id}||{smiles}".encode("utf-8")
+        raw = f"{self.tool.id}||{smiles}".encode()
         return hashlib.blake2b(raw, digest_size=32).hexdigest()
 
     def __lookup(self, key: str) -> list[Reaction] | None:

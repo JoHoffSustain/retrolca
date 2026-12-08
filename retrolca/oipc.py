@@ -1,4 +1,5 @@
 import logging as log
+import re
 from dataclasses import dataclass
 from typing import Protocol, cast, override
 
@@ -256,3 +257,70 @@ class ProviderIndex:
         provider = o.TechFlow(flow=flow_ref, provider=process.to_ref())
         self.data[smiles_code] = provider
         return provider
+
+
+_CAS_PATTERN = re.compile(r"^0*(\d{2,7})-(\d{2})-(\d)$")
+
+
+def normalize_cas(cas: str | None) -> str | None:
+    """Normalizes a CAS registry number, e.g. `000811-97-2` to `811-97-2`.
+
+    Leading zeros (as used in some databases) and surrounding white space are
+    removed. Returns `None` when the value is not a valid CAS number, also
+    when its check digit is wrong.
+    """
+    if not isinstance(cas, str):
+        return None
+    m = _CAS_PATTERN.match(cas.strip())
+    if not m:
+        return None
+    a, b, check = m.groups()
+    digits = (a + b)[::-1]
+    total = sum((i + 1) * int(d) for i, d in enumerate(digits))
+    if total % 10 != int(check):
+        return None
+    return f"{int(a)}-{b}-{check}"
+
+
+def normalize_name(name: str | None) -> str | None:
+    if not isinstance(name, str):
+        return None
+    n = " ".join(name.lower().split())
+    return n if n else None
+
+
+def normalize_formula(formula: str | None) -> str | None:
+    if not isinstance(formula, str):
+        return None
+    f = "".join(formula.split())
+    return f if f else None
+
+
+class Compartment:
+    AIR = "air"
+    WATER = "water"
+
+
+# the categories of the elementary flows to which direct emissions are
+# mapped; only the unspecified sub-compartments are used
+_COMPARTMENT_PATHS = {
+    Compartment.AIR: "elementary flows/emission to air/unspecified",
+    Compartment.WATER: "elementary flows/emission to water/unspecified",
+}
+
+
+def compartment_of(flow: o.Flow) -> str | None:
+    if not flow or not flow.category:
+        return None
+    path = "/".join(p.strip() for p in flow.category.lower().split("/"))
+    for comp, comp_path in _COMPARTMENT_PATHS.items():
+        if path == comp_path:
+            return comp
+    return None
+
+
+def compartment_path(comp: str) -> str:
+    """Returns the category path of new elementary flows of a compartment."""
+    if comp == Compartment.AIR:
+        return "Elementary flows/Emission to air/unspecified"
+    return "Elementary flows/Emission to water/unspecified"
