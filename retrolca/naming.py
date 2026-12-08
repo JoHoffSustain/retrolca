@@ -1,11 +1,15 @@
 import hashlib
 import json
+import logging
+import socket
 import sqlite3
 from dataclasses import asdict, dataclass
 from os import PathLike
 from typing import Any, Protocol, override
 
 import cirpy
+
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -15,6 +19,9 @@ class NamingInfo:
     formula: str | None
     inchi: str | None
     inchi_key: str | None
+    # CAS registry numbers; `None` means not looked up yet, an empty list
+    # that the lookup did not return any CAS number
+    cas: list[str] | None = None
 
 
 class NamingService(Protocol):
@@ -32,21 +39,59 @@ class NamingService(Protocol):
 
 
 class CIR(NamingService):
-    def __init__(self):
+    """The Chemical Identifier Resolver as a naming service.
+
+    The service is called over the network, so it can be slow, time out or
+    be unreachable. None is returned then, and the builder uses the SMILES
+    code as the name of the chemical, instead of the build failing. The
+    timeout is in seconds and applies to each request; None leaves the
+    timeout of the environment in place.
+    """
+
+    def __init__(self, timeout: float | None = 20.0):
         self.id = "CIR"
+        self.timeout = timeout
 
     @override
     def get_info(self, smiles: str) -> NamingInfo | None:
-        mol = cirpy.Molecule(smiles)
-        if not mol or not isinstance(mol.iupac_name, str):
+        previous = socket.getdefaulttimeout()
+        if self.timeout:
+            socket.setdefaulttimeout(self.timeout)
+        try:
+            mol = cirpy.Molecule(smiles)
+            if not mol or not isinstance(mol.iupac_name, str):
+                return None
+            return NamingInfo(
+                name=mol.iupac_name.lower() if mol.iupac_name else smiles,
+                smiles=smiles,
+                formula=_str(mol.formula),
+                inchi=_str(mol.stdinchi),
+                inchi_key=_str(mol.stdinchikey),
+                cas=_cas_list(mol),
+            )
+        except Exception as e:
+            log.warning(
+                "The naming service could not be reached for SMILES=%s: "
+                "%s; the SMILES code is used as the name",
+                smiles,
+                e,
+            )
             return None
-        return NamingInfo(
-            name=mol.iupac_name.lower() if mol.iupac_name else smiles,
-            smiles=smiles,
-            formula=_str(mol.formula),
-            inchi=_str(mol.stdinchi),
-            inchi_key=_str(mol.stdinchikey),
-        )
+        finally:
+            if self.timeout:
+                socket.setdefaulttimeout(previous)
+
+
+def _cas_list(mol: cirpy.Molecule) -> list[str]:
+    try:
+        cas = mol.cas
+    except Exception:
+        return []
+    if isinstance(cas, str):
+        return [cas]
+    if isinstance(cas, list):
+        return [c for c in cas if isinstance(c, str)]
+    return []
 
 
 def _str(v: Any) -> str | None:
@@ -74,13 +119,16 @@ class CachingNamingService(NamingService):
     @override
     def get_info(self, smiles: str) -> NamingInfo | None:
         key = self.__key_of(smiles)
-        info = self.__lookup(key)
-        if info and info.smiles == smiles:
-            return info
+        cached = self.__lookup(key)
+        if cached and cached.smiles != smiles:
+            cached = None
+        # entries cached before CAS numbers were collected are looked up again
+        if cached and cached.cas is not None:
+            return cached
 
         info = self.service.get_info(smiles)
         if not info:
-            return None
+            return cached
 
         self.__store(key, info)
         return info

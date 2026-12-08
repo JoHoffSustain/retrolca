@@ -14,6 +14,18 @@ from .res import Res, nil, unwrap
 _MASS_ID = "93a60a56-a3c8-11da-a746-0800200b9a66"
 _CHEMICAL_AMOUNT_ID = "341fd786-b2ad-4552-a762-5eafcab45dee"
 
+DEFAULT_DQ_SYSTEMS = [
+    # the pedigree matrix of the openLCA reference data, by ID and by
+    # name, as a database can carry it under either
+    "e7ac7cf6-5457-453e-99f9-d889826fffe8",
+    "ecoinvent Data Quality System",
+]
+"""The data quality systems that are looked for when none is given.
+
+The first one that is in the database and fits the entry is taken; a
+system of another name is found by the search that follows.
+"""
+
 
 class ProviderSelector(Protocol):
     """Protocol for provider selectors.
@@ -190,12 +202,16 @@ class FlowIndex:
     data: dict[str, o.Flow]
 
     @staticmethod
-    def of(ctx: IpcContext) -> "FlowIndex":
+    def of(ctx: IpcContext, flows: list[o.Flow] | None = None) -> "FlowIndex":
         log.info(
             "Build index of chemical products in openLCA with SMILES codes"
         )
         data = {}
-        for flow in ctx.client.get_all(o.Flow):
+        if flows is None:
+            flows = ctx.client.get_all(o.Flow)
+        for flow in flows:
+            if flow.flow_type == o.FlowType.ELEMENTARY_FLOW:
+                continue
             code = smiles.of_flow(flow)
             if not code:
                 continue
@@ -207,59 +223,96 @@ class FlowIndex:
         return FlowIndex(data)
 
 
-@dataclass
-class ProviderIndex:
-    data: dict[str, o.TechFlow]
-
-    @classmethod
-    def of(cls, ctx: IpcContext) -> "ProviderIndex":
-        data = {}
-        provider_idx = cls.__index_providers(ctx.client)
-        for flow in ctx.client.get_all(o.Flow):
-            smiles_code = smiles.of_flow(flow)
-            if not smiles_code:
-                continue
-            mm = ctx.molar_mass_of(flow)
-            if not mm:
-                continue
-            providers = provider_idx.get(unwrap(flow.id))
-            if not providers:
-                continue
-            provider = ctx.provider_selector.select(providers)
-            if provider:
-                data[smiles_code] = provider
-        return cls(data)
-
-    @staticmethod
-    def __index_providers(
-        client: ipc.ProtoClient,
-    ) -> dict[str, list[o.TechFlow]]:
-        provider_idx = {}
-        for p in client.get_providers():
-            if not p.flow or not p.flow.id:
-                continue
-            ps = provider_idx.get(p.flow.id)
-            if not ps:
-                ps = []
-                provider_idx[p.flow.id] = ps
-            ps.append(p)
-        return provider_idx
-
-    def get(self, smiles_code: str) -> o.TechFlow | None:
-        return self.data.get(smiles_code)
-
-    def put(self, smiles_code: str, process: o.Process) -> o.TechFlow:
-        flow_ref: o.Ref | None = None
-        for e in unwrap(process.exchanges):
-            if e.is_quantitative_reference:
-                flow_ref = e.flow
-                break
-        provider = o.TechFlow(flow=flow_ref, provider=process.to_ref())
-        self.data[smiles_code] = provider
-        return provider
-
-
 _CAS_PATTERN = re.compile(r"^0*(\d{2,7})-(\d{2})-(\d)$")
+
+
+def parse_dq_entry(entry: str | None) -> list[int] | None:
+    """The scores of a data quality entry, e.g. `(5;5;5;5;5)`.
+
+    A semicolon, a colon or a comma separates the scores, with or without
+    the brackets. None when the entry holds no scores.
+    """
+    if not entry:
+        return None
+    raw = entry.strip().strip("()").strip()
+    parts = [p.strip() for p in re.split(r"[;:,]", raw) if p.strip() != ""]
+    if not parts:
+        return None
+    try:
+        scores = [int(p) for p in parts]
+    except ValueError:
+        return None
+    return scores if all(s > 0 for s in scores) else None
+
+
+def format_dq_entry(scores: list[int]) -> str:
+    """The data quality entry of the given scores, as openLCA writes it."""
+    return "(" + ";".join(str(s) for s in scores) + ")"
+
+
+def dq_system_of(
+    client: ipc.ProtoClient,
+    scores: list[int],
+    system: str | None = None,
+) -> o.DQSystem | None:
+    """The data quality system that fits the given scores.
+
+    An entry of an exchange means nothing without the system that defines
+    what its positions and scores are, so the system has to be in the
+    database and the process has to link it. With `system` it is looked up
+    by ID or by name. Without one, the systems of `DEFAULT_DQ_SYSTEMS` are
+    tried in order, and then every system of the database, so that a
+    database that carries the pedigree matrix under another name is served
+    as well.
+    """
+    systems: list[o.DQSystem] = []
+    if system:
+        systems = _dq_systems_of(client, system)
+        if not systems:
+            log.warning("Data quality system '%s' not found", system)
+            return None
+    else:
+        for default in DEFAULT_DQ_SYSTEMS:
+            systems += [
+                s
+                for s in _dq_systems_of(client, default)
+                if s.id not in {x.id for x in systems}
+            ]
+        known = {s.id for s in systems}
+        systems += [
+            s for s in client.get_all(o.DQSystem) if s.id not in known
+        ]
+
+    for s in systems:
+        indicators = s.indicators or []
+        if len(indicators) != len(scores):
+            continue
+        fits = True
+        for indicator, score in zip(
+            sorted(indicators, key=lambda i: i.position or 0), scores
+        ):
+            if len(indicator.scores or []) < score:
+                fits = False
+                break
+        if fits:
+            return s
+    log.warning(
+        "No data quality system in the database has %d indicators with "
+        "%d scores; the data quality of the emissions is not set",
+        len(scores),
+        max(scores),
+    )
+    return None
+
+
+def _dq_systems_of(
+    client: ipc.ProtoClient, key: str
+) -> list[o.DQSystem]:
+    """The data quality systems with the given ID or name."""
+    found = client.get(o.DQSystem, key)
+    if found:
+        return [found]
+    return [s for s in client.get_all(o.DQSystem) if s.name == key]
 
 
 def normalize_cas(cas: str | None) -> str | None:
@@ -324,3 +377,168 @@ def compartment_path(comp: str) -> str:
     if comp == Compartment.AIR:
         return "Elementary flows/Emission to air/unspecified"
     return "Elementary flows/Emission to water/unspecified"
+
+
+@dataclass
+class ElementaryFlowIndex:
+    """An index of elementary flows for mapping chemicals to emissions.
+
+    Elementary flows typically have no SMILES codes, but a CAS number, a
+    formula, a name, and synonyms. Flows are matched by CAS number first. The
+    name and synonyms are only used when the formula matches too. Elementary
+    flows that have a SMILES code in their additional properties (e.g. flows
+    generated by retrolca) are matched by that code.
+    """
+
+    by_cas: dict[tuple[str, str], o.Flow]
+    by_name: dict[tuple[str, str], list[o.Flow]]
+    by_smiles: dict[tuple[str, str], o.Flow]
+    without_formula: int = 0
+    """How many indexed flows carry no formula.
+
+    A name only matches when the formula matches as well, so a flow
+    without one can be found by its CAS number or its SMILES code but
+    never by its name.
+    """
+
+    @staticmethod
+    def of(
+        ctx: IpcContext, flows: list[o.Flow] | None = None
+    ) -> "ElementaryFlowIndex":
+        idx = ElementaryFlowIndex({}, {}, {})
+        if flows is None:
+            flows = ctx.client.get_all(o.Flow)
+        for flow in flows:
+            if flow.flow_type != o.FlowType.ELEMENTARY_FLOW:
+                continue
+            comp = compartment_of(flow)
+            if not comp:
+                continue
+            mass_prop = ctx.mass_prop_of(flow)
+            if not mass_prop or not mass_prop.is_ref_flow_property:
+                continue
+            idx.put(flow, comp)
+        total = len({id(f) for fs in idx.by_name.values() for f in fs})
+        log.info(
+            "Indexed %d elementary flow(s) for emissions: %d by CAS number, "
+            "%d by SMILES code, %d name(s) and synonym(s); a name only "
+            "matches together with the formula, and %d flow(s) have none",
+            total,
+            len(idx.by_cas),
+            len(idx.by_smiles),
+            len(idx.by_name),
+            idx.without_formula,
+        )
+        return idx
+
+    def put(self, flow: o.Flow, comp: str):
+        if not normalize_formula(flow.formula):
+            self.without_formula += 1
+        cas = normalize_cas(flow.cas)
+        if cas and (cas, comp) not in self.by_cas:
+            self.by_cas[(cas, comp)] = flow
+        code = smiles.of_flow(flow)
+        if code:
+            self.by_smiles[(code, comp)] = flow
+        names = [flow.name]
+        if flow.synonyms:
+            names.extend(flow.synonyms.split(";"))
+        for name in names:
+            n = normalize_name(name)
+            if not n:
+                continue
+            self.by_name.setdefault((n, comp), []).append(flow)
+
+    def find(
+        self,
+        comp: str,
+        smiles_code: str | None = None,
+        cas_numbers: list[str] | None = None,
+        names: list[str] | None = None,
+        formula: str | None = None,
+    ) -> o.Flow | None:
+        flow, _ = self.find_match(comp, smiles_code, cas_numbers, names, formula)
+        return flow
+
+    def find_match(
+        self,
+        comp: str,
+        smiles_code: str | None = None,
+        cas_numbers: list[str] | None = None,
+        names: list[str] | None = None,
+        formula: str | None = None,
+    ) -> tuple[o.Flow | None, str | None]:
+        """Like `find`, but also returns how the flow was matched."""
+        if smiles_code and (f := self.by_smiles.get((smiles_code, comp))):
+            return f, "SMILES"
+        for cas in cas_numbers or []:
+            c = normalize_cas(cas)
+            if c and (f := self.by_cas.get((c, comp))):
+                return f, f"CAS {c}"
+        formula = normalize_formula(formula)
+        if not formula:
+            return None, None
+        for name in names or []:
+            n = normalize_name(name)
+            if not n:
+                continue
+            for f in self.by_name.get((n, comp), []):
+                if normalize_formula(f.formula) == formula:
+                    return f, f"name '{name}' + formula {formula}"
+        return None, None
+
+
+@dataclass
+class ProviderIndex:
+    data: dict[str, o.TechFlow]
+
+    @classmethod
+    def of(
+        cls, ctx: IpcContext, flows: list[o.Flow] | None = None
+    ) -> "ProviderIndex":
+        data = {}
+        provider_idx = cls.__index_providers(ctx.client)
+        if flows is None:
+            flows = ctx.client.get_all(o.Flow)
+        for flow in flows:
+            smiles_code = smiles.of_flow(flow)
+            if not smiles_code:
+                continue
+            mm = ctx.molar_mass_of(flow)
+            if not mm:
+                continue
+            providers = provider_idx.get(unwrap(flow.id))
+            if not providers:
+                continue
+            provider = ctx.provider_selector.select(providers)
+            if provider:
+                data[smiles_code] = provider
+        return cls(data)
+
+    @staticmethod
+    def __index_providers(
+        client: ipc.ProtoClient,
+    ) -> dict[str, list[o.TechFlow]]:
+        provider_idx = {}
+        for p in client.get_providers():
+            if not p.flow or not p.flow.id:
+                continue
+            ps = provider_idx.get(p.flow.id)
+            if not ps:
+                ps = []
+                provider_idx[p.flow.id] = ps
+            ps.append(p)
+        return provider_idx
+
+    def get(self, smiles_code: str) -> o.TechFlow | None:
+        return self.data.get(smiles_code)
+
+    def put(self, smiles_code: str, process: o.Process) -> o.TechFlow:
+        flow_ref: o.Ref | None = None
+        for e in unwrap(process.exchanges):
+            if e.is_quantitative_reference:
+                flow_ref = e.flow
+                break
+        provider = o.TechFlow(flow=flow_ref, provider=process.to_ref())
+        self.data[smiles_code] = provider
+        return provider

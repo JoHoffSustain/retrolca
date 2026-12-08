@@ -131,9 +131,6 @@ pub.dump_decorations(ctx, path)
 pub.load_decorations(ctx, path)
 ```
 
-A full example can be found in the [`pubchem_decorate_flows.py`
-example](./examples/pubchem_decorate_flows.py)
-
 Using PubChem is only one possible way to add SMILES codes to chemical products
 in openLCA. You can of course, use other data sources for this in the same ways.
 `retrolca` just needs to find flows with SMILES codes in order to link them in
@@ -159,6 +156,40 @@ to check only the flows that were never checked.
 
 </details>
 
+
+### Preparing a New Database
+
+The order of the steps matters, as each one uses what the one before it wrote.
+
+1. Activate the database in openLCA and check that the flow properties `Mass`
+   and `Chemical amount` are there, under `Indicators and parameters > Flow
+   properties`. They come with the openLCA reference data; a database created
+   without it cannot be used, as the molar mass of a flow is the conversion
+   between those two.
+2. Start the IPC server via `Tools > Developer tools > IPC Server` and leave
+   openLCA running.
+3. Decorate the chemical product flows of the database with SMILES codes, as
+   described above. Without them, the builder cannot link an existing process
+   as the producer of a reactant and creates a new flow and a new process for
+   it instead, so the chains end in processes with no background behind them.
+4. Review the decoration. A flow with an additional property `PubChem-Name`
+   that differs from its own name was found under the part before the first
+   comma, which can be a different chemical; the log lists those with a
+   warning. `examples/write_ipc_chem_flows.py` writes every decorated flow to
+   a CSV file with its declared molar mass next to the molar mass calculated
+   from its SMILES code, which is the quickest way to find the ones that do
+   not belong together.
+5. Create the generic production process and the balancing process, and note
+   their IDs for `gen_process` and `bal_process`. Both are optional, but the
+   generated processes are incomplete without them.
+6. Run the builder for the first chemical with `max_levels=1` and check the
+   result in openLCA before starting a longer run.
+
+Flow IDs are part of the dump that `dump_decorations` writes, and
+`load_decorations` looks the flows up by ID. Carrying a dump from one database
+to another therefore only works when both were derived from the same
+background database, so that the flows have kept their IDs. Otherwise the
+decoration has to be collected again from PubChem.
 
 ### The Retrosynthesis Tool
 
@@ -400,6 +431,13 @@ When you create a `ProcessBuilder` it takes the following parameters:
   and if yes, it links the respective processes that produce these products as
   providers of the inputs. If not, it recursively generates processes for these
   inputs and links them.
+Each generated process gets a description with the score, the feasibility
+and the expansion policy of its reaction, e.g.
+`score=0.0357 feasibility=0.9999 policy=uspto`, so that it can be seen in
+openLCA which model proposed the route. The same values are stored as the
+additional properties `Retrosynthesis-Score`, `Retrosynthesis-Feasibility`
+and `Retrosynthesis-Policy`.
+
 - `max_variants` (optional, default is `1`) - For a chemical product, the
   retrosynthesis tool can return multiple possible chemical reactions with a
   score for probability and feasibility. It then selects the reaction with the
@@ -425,6 +463,56 @@ When you create a `ProcessBuilder` it takes the following parameters:
   linked to that process.
 - `naming` (optional, default is a `CIR` instance) - The naming service as
   described above.
+- `yield_` (optional, default is `0.95`) - The reaction yield. The reactant
+  inputs are the stoichiometric amounts divided by the yield, so that an
+  excess of unreacted reactants remains (5.26% of the stoichiometric amount at
+  95% yield). The yield is stored as global parameter `retro_yield` in
+  openLCA and the exchange amounts are formulas of it, so it can be varied in
+  sensitivity analyses. If the parameter already exists in the database, its
+  value is used. Set `yield_=None` to switch the yield losses off. In a
+  process that merges several identical steps (see
+  `telescope_repeated_steps`), the yield applies in each of them, so the
+  stoichiometric amounts are divided by the yield to the power of the number
+  of steps.
+- `yield_per_process` (optional, default is `False`) - If `True`, each
+  generated process gets its own local parameter `retro_yield` with the value
+  of `yield_` instead of one global parameter, so the yield can be changed per
+  process in openLCA.
+- `emission_share` (optional, default is `0.05`) - The share of the excess that
+  is emitted directly (global parameter `retro_em_share`); the rest goes to
+  the waste process. The emissions are mapped to the elementary flows
+  `Emission to air/unspecified` and `Emission to water/unspecified` of the
+  reactant, matched by CAS number (from the reactant flow, the naming
+  service, or PubChem), or by name/synonym together with the formula. If an
+  emission to air exists, the emission is split 50/50 between air and water,
+  otherwise it goes to water. If no elementary flow is found, a new one
+  (emission to water) is created; it has no characterisation factors, so it
+  must be checked in the LCIA.
+- `waste_process` (optional, default is `None`) - The ID of a waste treatment
+  process for the waste part of the excess. If not given, the balancing
+  process is used when it is a waste treatment process.
+- `dq_entry` (optional, default is `"(5;5;5;5;5)"`) - The data quality entry
+  of the direct emissions. The default is the lowest score of every
+  indicator of a five-indicator system, as these emissions are calculated
+  from a predicted reaction and an assumed yield: they are an estimate, and
+  they say so. A semicolon, a colon or a comma separates the scores and the
+  brackets are optional, so `5:5:5:5:5` is the same entry. `None` leaves the
+  data quality empty.
+- `dq_system` (optional, default is `None`) - The ID or the name of the data
+  quality system of that entry, which the generated process links as its
+  exchange data quality system; an entry means nothing without the system
+  that defines its indicators. Without this argument the pedigree matrix of
+  the openLCA reference data is used, `ecoinvent Data Quality System` with
+  the ID `e7ac7cf6-5457-453e-99f9-d889826fffe8`. A database that carries it
+  under another ID or name is served by the search that follows, which takes
+  the first system that has an indicator for every score with a score of
+  that value; `retrolca.oipc.DEFAULT_DQ_SYSTEMS` holds the two keys that are
+  tried first. A database without a fitting system gets a warning and no
+  entry rather than an entry that cannot be read.
+
+Note that the balancing flow (`bal_process`) covers the by-products of the
+reaction, e.g. the water of a condensation. It is calculated from the
+stoichiometric amounts only and does not change with the yield.
 
 As shown in the example above, the `build` method is then used to generate the
 process chains. The same builder instance can be used to build process chains

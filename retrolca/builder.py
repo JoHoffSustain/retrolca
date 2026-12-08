@@ -1,4 +1,5 @@
 import base64
+import collections
 import io
 import logging
 from typing import Any
@@ -8,7 +9,7 @@ import olca_schema as o
 from rdkit import Chem
 from rdkit.Chem import Draw
 
-from . import oipc, smiles, tool
+from . import losses, oipc, smiles, tool
 from .naming import CIR, NamingService
 from .res import Res, nil, unwrap
 
@@ -25,6 +26,22 @@ def _find_provider(
     return None
 
 
+def _is_waste(ctx: oipc.IpcContext, p: o.TechFlow | None) -> bool:
+    if not p or not p.provider or not p.flow:
+        return False
+    flow_type = p.flow.flow_type
+    if flow_type is None and p.flow.id:
+        # references do not always carry the flow type
+        flow = ctx.client.get(o.Flow, p.flow.id)
+        flow_type = flow.flow_type if flow else None
+        p.flow.flow_type = flow_type
+    return flow_type == o.FlowType.WASTE_FLOW
+
+
+def _provider_name(p: o.TechFlow) -> str:
+    return p.provider.name if p.provider and p.provider.name else "?"
+
+
 class ProcessBuilder:
     def __init__(
         self,
@@ -35,6 +52,12 @@ class ProcessBuilder:
         gen_process: str | None = None,
         bal_process: str | None = None,
         naming: NamingService = CIR(),
+        yield_: float | None = 0.95,
+        yield_per_process: bool = False,
+        emission_share: float = 0.05,
+        waste_process: str | None = None,
+        dq_entry: str | None = "(5;5;5;5;5)",
+        dq_system: str | None = None,
     ):
         """Constructs a new process builder.
 
@@ -72,24 +95,96 @@ class ProcessBuilder:
                 The naming service that should be used to translate SMILES codes
                 into names of chemicals. By default CIR is used if not specified
                 otherwise.
+            yield_:
+                The reaction yield, default 0.95. The reactant inputs are the
+                stoichiometric amounts divided by the yield. The value is
+                stored as global parameter `retro_yield` in openLCA and the
+                exchange amounts are formulas of it; if that parameter already
+                exists, its value is used. `None` switches the yield losses
+                off (100% yield, as in earlier versions).
+            yield_per_process:
+                If false (default), the yield is the global parameter
+                `retro_yield`, so one value applies to all generated
+                processes. If true, each generated process gets its own local
+                parameter `retro_yield` with the value of `yield_`, so the
+                yield can be changed per process in openLCA.
+            emission_share:
+                The share of the yield excess (the unreacted reactants) that
+                is emitted directly, default 0.05; the rest goes to the waste
+                process. Stored as global parameter `retro_em_share`. The
+                emissions are mapped to elementary flows (emission to air and
+                water, unspecified) by CAS number, or by name and formula. If
+                an emission to air exists, the emission is split 50/50 between
+                air and water, otherwise it goes to water. If no flow is found,
+                a new elementary flow (emission to water) without
+                characterisation factors is created.
+            waste_process:
+                An optional ID of a waste treatment process for the waste part
+                of the yield excess. If not given, the balancing process is
+                used when it is a waste treatment process.
+            dq_entry:
+                The data quality entry of the direct emissions, by default
+                `(5;5;5;5;5)`, the lowest score of every indicator of a
+                five-indicator system: the emissions are calculated from a
+                predicted reaction and a yield that was assumed, so they
+                are an estimate and are marked as one. A semicolon, a
+                colon or a comma separates the scores, and the brackets
+                are optional. `None` leaves the data quality of the
+                emissions empty.
+            dq_system:
+                The ID or the name of the data quality system of that
+                entry. An entry means nothing without the system that
+                defines its indicators, so the process links the system as
+                its exchange data quality system. Without this argument
+                the pedigree matrix of the openLCA reference data is used,
+                `ecoinvent Data Quality System` with the ID
+                `e7ac7cf6-5457-453e-99f9-d889826fffe8`; a database that
+                has it under another name is served by the search that
+                follows, which takes the first system with an indicator
+                for every score and a score of that value. A warning is
+                written when the database has none.
         """
         self.ctx = ctx
         log.info("Build provider and flow index")
-        self.providers = oipc.ProviderIndex.of(ctx)
-        self.flows = oipc.FlowIndex.of(ctx)
+        all_flows = ctx.client.get_all(o.Flow)
+        self.providers = oipc.ProviderIndex.of(ctx, all_flows)
+        self.flows = oipc.FlowIndex.of(ctx, all_flows)
         self.tool = tool
         self.max_variants = max_variants
         self.max_levels = max_levels
 
+
         self.gen_provider: o.TechFlow | None = None
         self.bal_provider: o.TechFlow | None = None
-        if gen_process or bal_process:
+        waste_provider: o.TechFlow | None = None
+        if gen_process or bal_process or waste_process:
             providers = ctx.client.get_providers()
             if gen_process:
                 self.gen_provider = _find_provider(gen_process, providers)
             if bal_process:
                 self.bal_provider = _find_provider(bal_process, providers)
+            if waste_process:
+                waste_provider = _find_provider(waste_process, providers)
+        if waste_provider and not _is_waste(ctx, waste_provider):
+            log.error("The waste process must treat a waste flow; ignored")
+            waste_provider = None
+        if not waste_process and _is_waste(ctx, self.bal_provider):
+            waste_provider = self.bal_provider
         self.naming = naming
+
+        self.yield_model: losses.YieldModel | None = None
+        if yield_ is not None:
+            self.yield_model = losses.YieldModel(
+                ctx,
+                yield_,
+                emission_share,
+                waste_provider,
+                naming,
+                all_flows,
+                yield_per_process=yield_per_process,
+                dq_entry=dq_entry,
+                dq_system=dq_system,
+            )
 
     def expand_process(self, process_id: str, category: str | None):
         process = self.ctx.client.get(o.Process, process_id)
@@ -166,6 +261,7 @@ class ProcessBuilder:
                 the generated process graph. This is managed internally
                 during recursive expansion and usually stays at the default
                 value.
+                recursive expansion and usually stays at the default value.
         """
         smiles_code = smiles.canonicalize(smiles_code)
         log.info(
@@ -177,7 +273,9 @@ class ProcessBuilder:
         mm_prod = self.ctx.molar_mass_of(ref_flow)
         if not mm_prod:
             return []
-        reactions = self.__get_reactions(smiles_code, expanded_reactions)
+        reactions = self.__get_reactions(
+            smiles_code, expanded_reactions
+        )
         if len(reactions) == 0:
             return []
 
@@ -192,8 +290,11 @@ class ProcessBuilder:
             )
 
             input_mass = 0.0
-            for si in reaction.smiles:
-                smiles_i = smiles.canonicalize(si)
+            reactants: list[losses.Reactant] = []
+            counts = collections.Counter(
+                smiles.canonicalize(si) for si in reaction.smiles
+            )
+            for smiles_i, factor in counts.items():
                 provider = self.__resolve_provider(
                     smiles_i, category, level + 1, next_expanded
                 )
@@ -222,14 +323,39 @@ class ProcessBuilder:
                 # m_inp = (m_out / mm_out) * mm_inp
                 # m_inp = m_out * mm_inp / mm_out  | m_out = 1 (kg)
                 # m_inp = mm_inp / mm_out
-                amount = mm_react / mm_prod
+                amount = factor * mm_react / mm_prod
                 input_mass += amount
                 inp = o.new_input(process, flow, amount, self.ctx.kg)
                 inp.flow_property = self.ctx.mass.to_ref()
                 inp.default_provider = provider.provider
+                if self.yield_model:
+                    inp.amount, inp.amount_formula = (
+                        self.yield_model.input_amount(amount)
+                    )
+                    reactants.append(
+                        losses.Reactant(
+                            smiles=smiles_i,
+                            flow=flow,
+                            product_flow=self.flows.data.get(smiles_i),
+                            stoich_amount=amount,
+                        )
+                    )
 
+            # the balancing flow covers the by-products of the reaction
+            # (e.g. water of a condensation); it is calculated from the
+            # stoichiometric amounts only, without the yield excess
             if input_mass > 1.0 and self.bal_provider:
                 self.__add_bal_exchange(process, input_mass - 1.0)
+            if self.yield_model:
+                self.yield_model.add_process_parameters(process)
+                self.yield_model.add_losses(process, reactants)
+                process.other_properties = process.other_properties or {}
+                process.other_properties["Retrosynthesis-Yield"] = (
+                    self.yield_model.yield_value
+                )
+                process.other_properties["Retrosynthesis-Emission-Share"] = (
+                    self.yield_model.emission_share
+                )
 
             # Store the process only after its inputs have been resolved and
             # register it as the provider for this product afterwards. If the
@@ -242,10 +368,14 @@ class ProcessBuilder:
             log.info("Stored process %s", process.name)
             processes.append(process)
 
+        if level == 0 and self.yield_model:
+            self.yield_model.log_summary()
         return processes
 
     def __get_reactions(
-        self, smiles_code: str, expanded_reactions: frozenset[str]
+        self,
+        smiles_code: str,
+        expanded_reactions: frozenset[str],
     ) -> list[tool.Reaction]:
         reactions, err = self.tool.expand(smiles_code)
         if err:
@@ -318,6 +448,13 @@ class ProcessBuilder:
             "Retrosynthesis-Score": reaction.score,
             "Retrosynthesis-Feasibility": reaction.feasibility,
         }
+        if reaction.policy:
+            process.other_properties["Retrosynthesis-Policy"] = reaction.policy
+        process.description = (
+            f"score={reaction.score:.4f} "
+            f"feasibility={reaction.feasibility:.4f} "
+            f"policy={reaction.policy or '-'}"
+        )
         self.__add_reaction_source(process, product_smiles, reaction, category)
         self.__add_gen_input(process)
         return process
@@ -455,8 +592,14 @@ class ProcessBuilder:
         if flow.flow_type == o.FlowType.PRODUCT_FLOW:
             exchange = o.new_input(process, flow, amount, self.ctx.kg)
             exchange.is_avoided_product = True
+            exchange.description = (
+                "Excess Process Mass (by-products) as avoided product"
+            )
         else:
             exchange = o.new_output(process, flow, amount, self.ctx.kg)
+            exchange.description = (
+                "Excess Process Mass (by-products) to waste treatment"
+            )
         exchange.flow_property = self.ctx.mass.to_ref()
         exchange.default_provider = self.bal_provider.provider
 
