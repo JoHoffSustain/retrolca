@@ -9,6 +9,13 @@ reactants, is split into direct emissions and waste:
     emission = excess * emission_share
     waste    = excess * (1 - emission_share)
 
+When a process merges n identical reaction steps, the throughput passes the
+same yield n times, so the yield of the merged process is yield^n and the
+excess grows accordingly:
+
+    m_in     = m_stoich / yield^n
+    excess   = m_stoich * (1 / yield^n - 1)
+
 The yield and the emission share are global parameters in openLCA, and the
 exchange amounts are written as formulas of them, so that they can be varied
 in sensitivity analyses. The emissions are mapped to elementary flows by CAS
@@ -36,9 +43,21 @@ def _num(v: float) -> str:
     return f"{v:.10g}"
 
 
-def _loss_term() -> str:
-    return f"(1 / {YIELD_PARAM} - 1)"
+def _yield_term(steps: int = 1) -> str:
+    """The yield of a process that merges the given number of steps.
 
+    Each merged step has the same yield, so the yield of the merged process
+    is the yield of a single step raised to the number of steps. The term is
+    written as a product instead of a power, as the product is supported by
+    every formula interpreter.
+    """
+    if steps <= 1:
+        return YIELD_PARAM
+    return "(" + " * ".join([YIELD_PARAM] * steps) + ")"
+
+
+def _loss_term(steps: int = 1) -> str:
+    return f"(1 / {_yield_term(steps)} - 1)"
 
 
 def formula_of(smiles_code: str) -> str | None:
@@ -178,34 +197,41 @@ class YieldModel:
 
     # --- inputs
 
-    def input_amount(self, stoich_amount: float) -> tuple[float, str]:
+    def overall_yield(self, steps: int = 1) -> float:
+        """The yield of a process that merges the given number of steps."""
+        return self.yield_value ** max(1, steps)
+
+    def input_amount(
+        self, stoich_amount: float, steps: int = 1
+    ) -> tuple[float, str]:
         """Returns the input amount and its formula for a reactant.
 
-        A part of the throughput is lost, so more than the stoichiometric
-        amount has to go in: the amount is divided by the yield.
+        A process that merges several identical steps loses a part of the
+        throughput in each of them, so the stoichiometric amount is divided
+        by the yield of every merged step.
         """
         return (
-            stoich_amount / self.yield_value,
-            f"{_num(stoich_amount)} / {YIELD_PARAM}",
+            stoich_amount / self.overall_yield(steps),
+            f"{_num(stoich_amount)} / {_yield_term(steps)}",
         )
 
-    def loss_factor(self) -> float:
-        return 1 / self.yield_value - 1
+    def loss_factor(self, steps: int = 1) -> float:
+        return 1 / self.overall_yield(steps) - 1
 
     # --- outputs
 
     def add_losses(
-        self, process: o.Process, reactants: list[Reactant]
+        self, process: o.Process, reactants: list[Reactant], steps: int = 1
     ):
         """Adds the waste and emission exchanges of the yield excess."""
-        if not reactants or self.yield_value >= 1:
+        if not reactants or self.overall_yield(steps) >= 1:
             return
-        self.__add_waste(process, reactants)
+        self.__add_waste(process, reactants, steps)
         for r in reactants:
-            self.__add_emissions(process, r)
+            self.__add_emissions(process, r, steps)
 
     def __add_waste(
-        self, process: o.Process, reactants: list[Reactant]
+        self, process: o.Process, reactants: list[Reactant], steps: int = 1
     ):
         total = sum(r.stoich_amount for r in reactants)
         if self.emission_share >= 1 or total <= 0:
@@ -219,25 +245,25 @@ class YieldModel:
                 )
                 self.__warned_no_waste = True
             return
-        amount = total * self.loss_factor() * (1 - self.emission_share)
+        amount = total * self.loss_factor(steps) * (1 - self.emission_share)
         e = o.new_output(process, unwrap(p.flow), amount, self.ctx.kg)
         e.flow_property = self.ctx.mass.to_ref()
         e.default_provider = p.provider
         e.amount_formula = (
-            f"{_num(total)} * {_loss_term()} * "
+            f"{_num(total)} * {_loss_term(steps)} * "
             f"(1 - {EMISSION_SHARE_PARAM})"
         )
         e.description = "Unreacted reactants (yield excess) to waste treatment"
 
     def __add_emissions(
-        self, process: o.Process, r: Reactant
+        self, process: o.Process, r: Reactant, steps: int = 1
     ):
         name = r.flow.name or r.smiles
         if self.emission_share <= 0:
             return
         emissions, _ = self.__emission_flows(r)
         base = (
-            r.stoich_amount * self.loss_factor() * self.emission_share
+            r.stoich_amount * self.loss_factor(steps) * self.emission_share
         )
         if self.dq_entry and self.dq_system:
             process.exchange_dq_system = self.dq_system.to_ref()
@@ -247,7 +273,7 @@ class YieldModel:
             if self.dq_entry:
                 e.dq_entry = self.dq_entry
             e.amount_formula = (
-                f"{_num(r.stoich_amount)} * {_loss_term()} * "
+                f"{_num(r.stoich_amount)} * {_loss_term(steps)} * "
                 f"{EMISSION_SHARE_PARAM} * {_num(em.share)}"
             )
             e.description = f"Unreacted {name} (yield excess), direct emission"

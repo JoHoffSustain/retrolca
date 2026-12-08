@@ -438,6 +438,51 @@ openLCA which model proposed the route. The same values are stored as the
 additional properties `Retrosynthesis-Score`, `Retrosynthesis-Feasibility`
 and `Retrosynthesis-Policy`.
 
+- `telescope_repeated_steps` (optional, default is `True`) - Merges
+  consecutive reactions that apply the same reaction template into one
+  process. A substitution is often carried out several times at the same
+  site, e.g. three times on a trichloride, in one operation and without
+  isolating the intermediates. The retrosynthesis tool returns these steps
+  one by one, so without merging every step becomes a process of its own,
+  with its own generic production and yield losses. A reactant is only
+  merged when the same template applies to it, the step consumes one of the
+  reactants of the current step again (the same alcohol in each
+  substitution, for example), and no provider for it exists in the database,
+  as an available intermediate is bought rather than made. Without a
+  reactant that is used again, the two steps are not the same substitution
+  but two steps of a sequence, and merging them would only hide an
+  intermediate. The merged process states the number of steps in its
+  description and in the additional property `Retrosynthesis-Steps`. Its
+  reactant inputs are divided by the yield of every merged step, i.e. by
+  `retro_yield` to the power of the number of steps, and its yield excess is
+  the excess of all of them; the resulting overall yield is stored in the
+  additional property `Retrosynthesis-Yield-Total`. This requires a
+  retrosynthesis tool that reports the template of a reaction, such as
+  `ZynthTool`. The step is taken from the expansion of the intermediate if
+  the tool proposes it there. An expansion policy ranks the templates of a
+  molecule and often proposes none at all for an intermediate, so if the
+  template is not among its candidates, the template of the reaction is
+  applied to the intermediate directly; only an outcome that uses one of the
+  reactants again and yields a single other molecule is taken. The log says
+  for each product whether a step was merged and, if not, why not, with the
+  reaction SMARTS of the template. A template that was extracted with a
+  wide environment around the reaction centre describes the substituents of
+  the site as well, so it matches the product but not the intermediate. For
+  that case there is a third way, built from the step at hand, which needs
+  neither the policy nor a matching template and whose mass balance holds by
+  construction. A step that consumes a reagent and loses a hydrogen halide
+  is a substitution of a halide, and it is repeated as long as the substrate
+  still carries one of the reagent's groups, which is replaced by the
+  halogen again: the stepwise esterification of a phosphorus or sulfur
+  halide, or of an acid chloride. A step that loses nothing is an addition,
+  and it is repeated by removing one of the reagent's groups, the atom it
+  was bound to taking a hydrogen again: the hydroxymethylation of a carbon
+  with formaldehyde, for example. A step that loses anything else, such as
+  the water of a condensation, is left to the policy and to the template, as
+  is a reagent that is bound with more than one bond, such as a ring that
+  opens when it is added.
+- `max_telescope_steps` (optional, default is `4`) - The maximum number of
+  identical steps that are merged into one process.
 - `max_variants` (optional, default is `1`) - For a chemical product, the
   retrosynthesis tool can return multiple possible chemical reactions with a
   score for probability and feasibility. It then selects the reaction with the
@@ -576,6 +621,14 @@ for different chemicals. The `build` method takes the following arguments:
   processes will be stored under sub-categories for the levels of these
   processes.
 
+A builder expands each molecule only once and keeps the result for its
+lifetime. The same molecule is expanded again in another branch of the chain,
+for another variant of the same product, and when a step is merged, and the
+retrosynthesis tool dominates the time of a build, so this is where a build
+gets its speed. Use one builder for a chain, or for several chains of the
+same kind, and a `CachingRetroTool` (see above) to keep the results across
+runs.
+
 When the same chemical appears again on the current build path, i.e. when the
 reactions contain a cycle (for example A needs B, B needs C, and C needs A
 again), the builder does not generate another process for that chemical. It
@@ -599,6 +652,7 @@ INFO retrolca.builder: --- retrolca build report ---
 INFO retrolca.builder: Processes:        34 created, 27 close by mass, 7 do not
 INFO retrolca.builder: Product flows:    19 created from a SMILES code
 INFO retrolca.builder: Unlinked inputs:  5 (maximum level reached, or the tool returned no reaction)
+INFO retrolca.builder: Merged steps:     4 process(es) cover 11 identical step(s)
 INFO retrolca.builder: Missing reagents: 7 process(es), for ClH, H2
 INFO retrolca.builder: Generic process:  absent
 INFO retrolca.builder: Balancing:        treatment of spent solvent mixture, hazardous waste incineration
@@ -606,11 +660,11 @@ INFO retrolca.builder: Waste treatment:  the balancing process
 INFO retrolca.losses:  Direct emissions: 12 substance(s) matched an elementary flow, 2 were not present and were created (run total)
 ```
 
-The lines of the processes, the flows, the unlinked inputs and the missing
-reagents are those of this target. The three linked processes are those of
-the builder and are reported on every target, as a `gen_process` or a
-`bal_process` that was not given is easy to miss while the build looks
-perfectly healthy otherwise. The elementary flows of the direct emissions
+The lines of the processes, the flows, the unlinked inputs, the merged
+steps and the missing reagents are those of this target. The three linked
+processes are those of the builder and are reported on every target, as a
+`gen_process` or a `bal_process` that was not given is easy to miss while
+the build looks perfectly healthy otherwise. The elementary flows of the direct emissions
 are counted over the whole run, because a flow that was created for one
 target is matched for the next one. The processes that do not close by
 mass follow the report as warnings, the largest difference first.

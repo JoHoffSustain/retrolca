@@ -78,6 +78,12 @@ class _Counters:
     unlinked: int = 0
     """The inputs that were linked without a provider."""
 
+    merged: int = 0
+    """The processes that merged more than one identical step."""
+
+    merged_steps: int = 0
+    """The steps those processes cover."""
+
     reagents: int = 0
     """The processes that got an input for a missing reagent."""
 
@@ -97,6 +103,8 @@ class ProcessBuilder:
         tool: tool.RetroTool,
         max_levels=3,
         max_variants=1,
+        telescope_repeated_steps: bool = True,
+        max_telescope_steps: int = 4,
         missing_reagent_flow: bool = True,
         gen_process: str | None = None,
         bal_process: str | None = None,
@@ -123,6 +131,25 @@ class ProcessBuilder:
             max_variants:
                 The maximum number of process variants that can be created at
                 each level. Default is 1.
+            telescope_repeated_steps:
+                If true (default), consecutive reactions that apply the same
+                reaction template are merged into one process. A reaction
+                that substitutes one group is often applied several times at
+                the same site, e.g. three times on a trichloride. The
+                retrosynthesis tool returns these steps one by one, although
+                they are carried out in one operation and the intermediates
+                are not isolated. Merging them avoids a separate process,
+                with its own generic production and yield losses, for every
+                step. The merged steps have to consume one of the reactants
+                again, e.g. the same alcohol in each substitution, as only
+                then are they the same substitution at the same site and not
+                just two steps of a sequence. The reactant inputs of a merged
+                process are divided by the yield of every merged step, and
+                its yield excess is the excess of all of them. An
+                intermediate for which a provider exists in the database is
+                not merged, as it can be bought. This requires a
+                retrosynthesis tool that reports the template of a reaction,
+                such as `ZynthTool`.
             missing_reagent_flow:
                 If true (default), a reaction the reactants of which are
                 incomplete gets an input flow for the reagent that is
@@ -143,6 +170,9 @@ class ProcessBuilder:
                 molecule, as it can only be H2. The flow is not part of the
                 yield losses, so no excess and no emission is calculated
                 from it.
+            max_telescope_steps:
+                The maximum number of identical steps that are merged into
+                one process, default 4.
             gen_process:
                 An optional ID of a generic chemical production process that
                 should be linked to the generated processes. This process needs
@@ -220,11 +250,14 @@ class ProcessBuilder:
         self.providers = oipc.ProviderIndex.of(ctx, all_flows)
         self.flows = oipc.FlowIndex.of(ctx, all_flows)
         self.tool = tool
+        self.__expansions: dict[str, Any] = {}
         self.max_variants = max_variants
         self.max_levels = max_levels
 
+        self.telescope_repeated_steps = telescope_repeated_steps
         self.missing_reagent_flow = missing_reagent_flow
         self.__reagent_flows: dict[str, o.Flow] = {}
+        self.max_telescope_steps = max(1, max_telescope_steps)
 
         self.gen_provider: o.TechFlow | None = None
         self.bal_provider: o.TechFlow | None = None
@@ -367,10 +400,24 @@ class ProcessBuilder:
         processes = []
         for reaction in reactions:
             variant += 1
+            reaction, steps, merged_keys = self.__telescope(
+                reaction, smiles_code
+            )
+            if steps > 1:
+                self.__count.merged += 1
+                self.__count.merged_steps += steps
             reaction_key = smiles.reaction_smiles(reaction.smiles, smiles_code)
-            next_expanded = expanded_reactions | {reaction_key}
+            next_expanded = (
+                expanded_reactions | {reaction_key} | set(merged_keys)
+            )
             process = self.__init_process(
-                ref_flow, reaction, variant, smiles_code, category, level
+                ref_flow,
+                reaction,
+                variant,
+                smiles_code,
+                category,
+                level,
+                steps,
             )
 
             input_mass = 0.0
@@ -414,7 +461,7 @@ class ProcessBuilder:
                 inp.default_provider = provider.provider
                 if self.yield_model:
                     inp.amount, inp.amount_formula = (
-                        self.yield_model.input_amount(amount)
+                        self.yield_model.input_amount(amount, steps)
                     )
                     reactants.append(
                         losses.Reactant(
@@ -432,11 +479,16 @@ class ProcessBuilder:
                 self.__add_bal_exchange(process, input_mass - 1.0)
             if self.yield_model:
                 self.yield_model.add_process_parameters(process)
-                self.yield_model.add_losses(process, reactants)
+                self.yield_model.add_losses(process, reactants, steps)
                 process.other_properties = process.other_properties or {}
                 process.other_properties["Retrosynthesis-Yield"] = (
                     self.yield_model.yield_value
                 )
+                if steps > 1:
+                    # the yield of a single step applies in each merged step
+                    process.other_properties["Retrosynthesis-Yield-Total"] = (
+                        self.yield_model.overall_yield(steps)
+                    )
                 process.other_properties["Retrosynthesis-Emission-Share"] = (
                     self.yield_model.emission_share
                 )
@@ -480,6 +532,11 @@ class ProcessBuilder:
             "Unlinked inputs:  %d (maximum level reached, or the tool "
             "returned no reaction)",
             c.unlinked,
+        )
+        log.info(
+            "Merged steps:     %d process(es) cover %d identical step(s)",
+            c.merged,
+            c.merged_steps,
         )
         formulas = sorted(c.formulas)
         if len(formulas) > 8:
@@ -735,12 +792,27 @@ class ProcessBuilder:
             hint,
         )
 
+    def __expand(self, smiles_code: str):
+        """Expands a molecule, with the results of this build.
+
+        The same molecule is expanded again in another branch of the chain,
+        for another variant of the same product, and when a step is merged,
+        so the results are kept for the lifetime of the builder. This saves
+        the time of the retrosynthesis tool, which dominates the build.
+        """
+        cached = self.__expansions.get(smiles_code)
+        if cached is not None:
+            return cached
+        result = self.tool.expand(smiles_code)
+        self.__expansions[smiles_code] = result
+        return result
+
     def __get_reactions(
         self,
         smiles_code: str,
         expanded_reactions: frozenset[str],
     ) -> list[tool.Reaction]:
-        reactions, err = self.tool.expand(smiles_code)
+        reactions, err = self.__expand(smiles_code)
         if err:
             log.info(
                 "No retrosynthesis results retrieved for %s: %s",
@@ -785,6 +857,318 @@ class ProcessBuilder:
             candidates = candidates[0 : self.max_variants]
         return candidates
 
+    def __telescope(
+        self,
+        reaction: tool.Reaction,
+        smiles_code: str,
+    ) -> tuple[tool.Reaction, int, list[str]]:
+        """Merges consecutive reactions that apply the same template.
+
+        Returns the merged reaction, the number of merged steps and the
+        reaction keys of the merged steps. A reactant is only replaced by its
+        own reaction when the same template applies to it and no provider for
+        it exists in the database, as an available intermediate is bought
+        instead of being made.
+        """
+        if not self.telescope_repeated_steps or not reaction.template:
+            return reaction, 1, []
+        reactants = list(reaction.smiles)
+        keys: list[str] = []
+        reasons: list[str] = []
+        # the kind of substitution the reaction is, taken from the reaction
+        # itself, so that it still describes the step when the intermediates
+        # of the merged steps are substituted back
+        rule = None
+        for i in range(len(reactants)):
+            rule = self.__substitution_rule(reaction, smiles_code, i)
+            if rule:
+                break
+        while len(keys) + 1 < self.max_telescope_steps:
+            reasons = []
+            step = self.__same_template_step(
+                reactants, reaction, rule, reasons
+            )
+            if not step:
+                break
+            index, code, sub = step
+            keys.append(smiles.reaction_smiles(sub.smiles, code))
+            reactants = (
+                reactants[:index] + list(sub.smiles) + reactants[index + 1 :]
+            )
+        if not keys:
+            log.info(
+                "No identical step merged into the process for SMILES=%s: %s",
+                smiles_code,
+                "; ".join(reasons) if reasons else "no reactant to merge",
+            )
+            return reaction, 1, []
+        log.info(
+            "Merging %d identical steps into the process for SMILES=%s; the "
+            "intermediates are not isolated",
+            len(keys) + 1,
+            smiles_code,
+        )
+        merged = tool.Reaction(
+            score=reaction.score,
+            feasibility=reaction.feasibility,
+            smiles=reactants,
+            policy=reaction.policy,
+            template=reaction.template,
+        )
+        return merged, len(keys) + 1, keys
+
+    def __same_template_step(
+        self,
+        reactants: list[str],
+        reaction: tool.Reaction,
+        rule: tuple[str, str] | None = None,
+        reasons: list[str] | None = None,
+    ) -> tuple[int, str, tool.Reaction] | None:
+        """Finds a reactant that is made by the same step again.
+
+        Such a reactant is the substrate of a repeated substitution: the same
+        template applies to it and the step consumes one of the co-reactants
+        of the current step again, e.g. the same alcohol in each of several
+        substitutions at the same site. Without a co-reactant that is used
+        again, the two steps are not the same substitution but just two steps
+        of a sequence, and merging them would only hide an intermediate.
+
+        The step is taken from the expansion of the reactant if the tool
+        proposes it there. The expansion policy ranks the templates of a
+        molecule and often does not propose the template again for the
+        intermediate, so if it is not among the candidates, the template of
+        the reaction is applied to the reactant directly.
+        """
+        template = reaction.template
+        codes = [smiles.canonicalize(si) for si in reactants]
+        notes = reasons if reasons is not None else []
+        for index, code in enumerate(codes):
+            if self.providers.get(code):
+                # the intermediate can be bought
+                notes.append(f"{code} has a provider in the database")
+                continue
+            co_reactants = {c for i, c in enumerate(codes) if i != index}
+            if not co_reactants:
+                notes.append(
+                    f"{code} is the only reactant, so no reactant can be "
+                    "used again"
+                )
+                continue
+            candidates, err = self.__expand(code)
+            proposed = [
+                r
+                for r in (candidates if not err else [])
+                if self.__repeats(r.smiles, co_reactants)
+            ]
+            # the template of the step, or another template that does the
+            # same to the molecule: the same reagent is consumed again and
+            # the same thing is lost. A step the tool proposes itself is
+            # preferred over one that is built here, as it is a step that
+            # was seen in the literature
+            same = [r for r in proposed if r.template == template]
+            if not same:
+                same = [
+                    r
+                    for r in proposed
+                    if self.__same_transformation(r, code, rule)
+                ]
+            if same:
+                same.sort(key=lambda r: r.score * r.feasibility, reverse=True)
+                return index, code, same[0]
+            applied = self.__apply_template(reaction, code, co_reactants)
+            if applied:
+                return index, code, applied
+            again = self.__substitute_again(reaction, rule, code)
+            if again:
+                return index, code, again
+            notes.append(
+                f"the template {template} is not proposed for {code} and "
+                f"does not apply to it with one of "
+                f"{sorted(co_reactants)} (template SMARTS: "
+                f"{reaction.template_smarts or '-'})"
+            )
+        return None
+
+    @staticmethod
+    def __repeats(
+        sub_reactants: list[str], co_reactants: set[str]
+    ) -> bool:
+        """Is one of the co-reactants of the step used again?"""
+        return any(
+            smiles.canonicalize(si) in co_reactants for si in sub_reactants
+        )
+
+    def __apply_template(
+        self,
+        reaction: tool.Reaction,
+        code: str,
+        co_reactants: set[str],
+    ) -> tool.Reaction | None:
+        """Applies the template of the reaction to one of its reactants.
+
+        The result keeps the score and the feasibility of the reaction, as it
+        is the same transformation. Only an outcome that uses one of the
+        co-reactants again and yields a single other molecule is taken: with
+        more than one other molecule, the step is not a substitution of the
+        same kind at the same site.
+        """
+        if not reaction.template_smarts:
+            return None
+        for outcome in smiles.apply_template(reaction.template_smarts, code):
+            if not self.__repeats(outcome, co_reactants):
+                continue
+            rest = [si for si in outcome if si not in co_reactants]
+            if len(rest) != 1 or rest[0] == code:
+                continue
+            log.info(
+                "The tool proposes no step for SMILES=%s, applied the "
+                "template %s of the reaction to it: %s",
+                code,
+                reaction.template,
+                ".".join(outcome),
+            )
+            return tool.Reaction(
+                score=reaction.score,
+                feasibility=reaction.feasibility,
+                smiles=list(outcome),
+                policy=reaction.policy,
+                template=reaction.template,
+                template_smarts=reaction.template_smarts,
+            )
+        return None
+
+    def __same_transformation(
+        self,
+        candidate: tool.Reaction,
+        product: str,
+        rule: tuple[str, str | None] | None,
+    ) -> bool:
+        """Does the candidate do to its product what the rule describes?
+
+        The template of the candidate may be another one than the template of
+        the step, as a template carries the environment of the reaction
+        centre and the environment of an intermediate differs. What has to
+        agree is the reagent that is consumed again and what the step loses.
+        """
+        if not rule:
+            return False
+        reagent, halogen = rule
+        codes = [smiles.canonicalize(si) for si in candidate.smiles]
+        if reagent not in codes:
+            return False
+        lost = smiles.atom_counts(product)
+        if not lost:
+            return False
+        lost = dict(lost)
+        for code in codes:
+            counts = smiles.atom_counts(code)
+            if not counts:
+                return False
+            for symbol, n in counts.items():
+                lost[symbol] = lost.get(symbol, 0) - n
+        lost = {s: -n for s, n in lost.items() if n != 0}
+        if halogen is None:
+            return not lost
+        return (
+            len(lost) == 2
+            and lost.get("H") == 1
+            and lost.get(halogen) == 1
+        )
+
+    def __substitution_rule(
+        self, reaction: tool.Reaction, product: str, index: int
+    ) -> tuple[str, str | None] | None:
+        """Is the reaction a step that can be repeated at the same site?
+
+        Two kinds of step can: the substitution of a halide by a reagent,
+        which loses a hydrogen halide, and the addition of a reagent, which
+        loses nothing. Returns the reagent and the halogen of the hydrogen
+        halide, or the reagent and None for an addition; None when it is
+        another kind of reaction, e.g. a condensation. The reactant at the
+        given index is the substrate of the step.
+        """
+        codes = [smiles.canonicalize(si) for si in reaction.smiles]
+        if index >= len(codes):
+            return None
+        counts = smiles.atom_counts(codes[index])
+        product_counts = smiles.atom_counts(product)
+        if not counts or not product_counts:
+            return None
+        for i, code in enumerate(codes):
+            if i == index:
+                continue
+            reagent = smiles.atom_counts(code)
+            if not reagent:
+                continue
+            # what the reaction loses: substrate + reagent - product
+            lost = dict(product_counts)
+            for symbol, n in list(counts.items()) + list(reagent.items()):
+                lost[symbol] = lost.get(symbol, 0) - n
+            lost = {s: -n for s, n in lost.items() if n != 0}
+            if not lost:
+                return code, None  # an addition
+            halogen = [s for s in lost if s in smiles.HALOGENS]
+            if (
+                len(lost) == 2
+                and len(halogen) == 1
+                and lost.get("H") == 1
+                and lost[halogen[0]] == 1
+            ):
+                return code, halogen[0]
+        return None
+
+    def __substitute_again(
+        self,
+        reaction: tool.Reaction,
+        rule: tuple[str, str | None] | None,
+        substrate: str,
+    ) -> tool.Reaction | None:
+        """Repeats a substitution or an addition at the same site.
+
+        A template of the retrosynthesis tool describes the environment of
+        the reaction centre, so the template of a substitution that gives the
+        fully substituted product does not apply to the substrate of the step
+        before it, where the site still carries a halogen. The expansion
+        policy often proposes no step at all for such an intermediate, as it
+        is not isolated and hardly appears in the literature.
+
+        This builds that step from the step at hand instead. A step that
+        consumes a reagent and loses a hydrogen halide is a substitution of a
+        halide, and it is repeated as long as the substrate still carries one
+        of the reagent's groups, which is replaced by the halogen again: the
+        stepwise esterification of a phosphorus or sulfur halide, or of an
+        acid chloride. A step that loses nothing is an addition, and it is
+        repeated by removing one of the reagent's groups, the atom it was
+        bound to taking a hydrogen again: the hydroxymethylation of a carbon
+        with formaldehyde, for example.
+        """
+        if not rule:
+            return None
+        reagent, halogen = rule
+        for candidate in smiles.replace_substituent(
+            substrate, reagent, halogen
+        ):
+            if candidate == substrate:
+                continue
+            log.info(
+                "The tool proposes no step for SMILES=%s, the %s is "
+                "repeated at the same site: %s",
+                substrate,
+                f"substitution of {halogen} by {reagent}"
+                if halogen
+                else f"addition of {reagent}",
+                f"{candidate}.{reagent}",
+            )
+            return tool.Reaction(
+                score=reaction.score,
+                feasibility=reaction.feasibility,
+                smiles=[candidate, reagent],
+                policy=reaction.policy,
+                template=reaction.template,
+                template_smarts=reaction.template_smarts,
+            )
+        return None
+
     def __init_process(
         self,
         ref_flow: o.Flow,
@@ -793,6 +1177,7 @@ class ProcessBuilder:
         product_smiles: str,
         category: str | None,
         level: int,
+        steps: int = 1,
     ) -> o.Process:
         score = reaction.score * reaction.feasibility
         name = (
@@ -818,6 +1203,11 @@ class ProcessBuilder:
             f"feasibility={reaction.feasibility:.4f} "
             f"policy={reaction.policy or '-'}"
         )
+        if steps > 1:
+            process.other_properties["Retrosynthesis-Steps"] = steps
+            process.description += (
+                f" steps={steps} (identical steps merged into this process)"
+            )
         self.__add_reaction_source(process, product_smiles, reaction, category)
         self.__add_gen_input(process)
         return process
