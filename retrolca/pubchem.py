@@ -4,6 +4,7 @@ import logging
 import time
 from dataclasses import dataclass
 from os import PathLike
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
@@ -185,6 +186,8 @@ def dump_decorations(ctx: oipc.IpcContext, path: str | PathLike):
             }
         )
 
+    # the folder of the dump does not have to exist yet
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
         json.dump(rows, f, indent=2, ensure_ascii=False)
     log.info("Dumped %d PubChem decorations to %s", len(rows), path)
