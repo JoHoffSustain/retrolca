@@ -21,6 +21,7 @@ _PUBCHEM_PROPERTY_KEYS = (
     "InChI-Key",
     "MolarMass",
     "PubChem-Check",
+    "PubChem-Name",
 )
 
 
@@ -100,6 +101,48 @@ class PugComponent:
             if prop.label == label and prop.name == name:
                 return prop.value
         return None
+
+
+def name_candidates(name: str) -> list[str]:
+    """Returns the names under which a flow is searched on PubChem.
+
+    The name of a chemical product in an LCA database is often the name of
+    the chemical followed by properties of the product, separated by commas,
+    e.g. the water content or the state. PubChem does not know such a name,
+    so the part before the first comma is searched as well.
+    """
+    if not name:
+        return []
+    full = name.strip()
+    out = [full] if full else []
+    head = full.split(",")[0].strip()
+    if head and head.lower() != full.lower():
+        out.append(head)
+    return out
+
+
+def mass_mismatch(
+    flow_mass: float | None, pubchem_mass: float | None, tolerance=0.02
+) -> bool:
+    """Do two molar masses differ by more than the given tolerance?
+
+    False if one of them is unknown, as nothing can be compared then.
+    """
+    if not flow_mass or not pubchem_mass:
+        return False
+    return abs(flow_mass - pubchem_mass) / pubchem_mass > tolerance
+
+
+def find_component(name: str) -> tuple[PugComponent | None, str | None]:
+    """Searches a flow name on PubChem, and the part before its first comma.
+
+    Returns the component and the name it was found under, or (None, None).
+    """
+    for candidate in name_candidates(name):
+        pug = get_component(candidate)
+        if pug:
+            return pug, candidate
+    return None, None
 
 
 def get_component(name: str) -> PugComponent | None:
@@ -268,14 +311,23 @@ class IpcFlowDecorator:
         self.ctx = ctx
 
     def try_all(
-        self, in_path="manufacture of basic chemicals", request_interval=0.3
+        self,
+        in_path="manufacture of basic chemicals",
+        request_interval=0.3,
+        retry_failed=True,
     ):
-        """Try to decorate all matching product flows with information from PubChem."""
+        """Try to decorate all matching product flows with information from PubChem.
+
+        With `retry_failed` (default), a flow that was checked before but
+        still has no SMILES code or molar mass is checked again. A flow that
+        has both is skipped in any case, so only the flows that were not
+        found are searched again.
+        """
 
         # search for matching chemical products
         flows: list[o.Flow] = []
         for flow in self.ctx.client.get_all(o.Flow):
-            if self.should_try(flow, in_path):
+            if self.should_try(flow, in_path, retry_failed):
                 flows.append(flow)
         n = len(flows)
         if n == 0:
@@ -311,15 +363,39 @@ class IpcFlowDecorator:
         """
         if not flow or not flow.name:
             return False
-        pug = get_component(flow.name)
-        if not pug:
+        pug, matched = find_component(flow.name)
+        if not pug or not matched:
             return False
+        if matched.lower() != flow.name.strip().lower():
+            # the flow was found under the part before the first comma; if
+            # the flow has a molar mass, it has to be the molar mass of that
+            # chemical, otherwise the name means something else here
+            flow_mm = self.ctx.molar_mass_of(flow)
+            pug_mm = smiles.mol_weight(pug.absolute_smiles() or "")
+            if mass_mismatch(flow_mm, pug_mm):
+                log.warning(
+                    "Flow '%s' was found on PubChem as '%s', but its molar "
+                    "mass %.3f g/mol is not the molar mass %.3f g/mol of "
+                    "that chemical; the flow is not decorated",
+                    flow.name,
+                    matched,
+                    flow_mm or 0,
+                    pug_mm or 0,
+                )
+                return False
+            log.warning(
+                "Flow '%s' was found on PubChem as '%s'; check that this is "
+                "the chemical of the flow",
+                flow.name,
+                matched,
+            )
 
         # add synonyms
         _merge_synonyms(flow, list(pug.synonyms()))
 
         # add additional properties
         props = [
+            ("PubChem-Name", matched),
             ("Connectivity-SMILES", pug.connectivity_smiles()),
             ("Absolute-SMILES", pug.absolute_smiles()),
             ("InChI-String", pug.inchi_string()),
@@ -348,7 +424,10 @@ class IpcFlowDecorator:
         return True
 
     def should_try(
-        self, flow: o.Flow, in_path="manufacture of basic chemicals"
+        self,
+        flow: o.Flow,
+        in_path="manufacture of basic chemicals",
+        retry_failed=True,
     ) -> bool:
         # only try product flows with a category and name given
         if not flow or flow.flow_type != o.FlowType.PRODUCT_FLOW:
@@ -367,8 +446,9 @@ class IpcFlowDecorator:
         if code and mm:
             return False
 
-        # ignore when the flow was already checked
-        if flow.other_properties:
+        # ignore when the flow was already checked; a flow that was checked
+        # but not found is checked again, as the search may find it now
+        if not retry_failed and flow.other_properties:
             state = flow.other_properties.get("PubChem-Check")
             if state:
                 return False

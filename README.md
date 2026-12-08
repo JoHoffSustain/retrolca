@@ -137,7 +137,25 @@ example](./examples/pubchem_decorate_flows.py)
 Using PubChem is only one possible way to add SMILES codes to chemical products
 in openLCA. You can of course, use other data sources for this in the same ways.
 `retrolca` just needs to find flows with SMILES codes in order to link them in
-process chains. However, flows with specific descriptions, e.g. hydrochloric acid, without water, in 30% solution state or phosgene, gaseous, are not updated. Those can, however, be added using the "Get from PubChem" function at the flow in most cases, with or without changing the flow name beforehand.
+process chains.
+
+The name of a chemical product in an LCA database is often the name of the
+chemical followed by properties of the product, separated by commas, e.g.
+`hydrochloric acid, without water, in 30% solution state` or `phosgene,
+gaseous`. PubChem does not know such a name, so the decorator searches the
+part before the first comma as well, `hydrochloric acid` for the example
+above. The name a flow was found under is stored in the additional property
+`PubChem-Name`, and a flow that was found under the shortened name is logged
+with a warning, as that name can mean something else than the flow: if the
+flow has a molar mass and it is not the molar mass of the chemical found on
+PubChem, the flow is not decorated. So check the flows with a `PubChem-Name`
+that differs from their name; the ones that are wrong are usually generic
+names such as `chemical, organic`.
+
+A flow that was checked before but still has no SMILES code or molar mass is
+checked again on the next run, so you can simply run the decoration again
+after a chemical was added or renamed. Pass `retry_failed=False` to `try_all`
+to check only the flows that were never checked.
 
 </details>
 
