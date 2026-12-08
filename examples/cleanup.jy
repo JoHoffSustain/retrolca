@@ -4,20 +4,37 @@
 # the processes you want to keep. The rest of the processes (including their
 # product flows and sources), which are unused then, can be deleted by this
 # script then. As it should not delete the complete background database, you
-# give the category path under which you generated the processes as input:
+# give the category paths under which you generated the processes as input.
+#
+# A single path cleans up everything under it, a list cleans up the folders you
+# name. When every chemical was generated into its own folder, you can clean up
+# one chemical at a time:
+#
+#   roots = "Retrosynthesis"
+#   roots = ["Retrosynthesis/aspirin", "Retrosynthesis/vanillin"]
+#
+# A path matches the folder itself and everything below it, so
+# "Retrosynthesis/acids" does not touch "Retrosynthesis/acids and bases".
 
-root = "Retrosynthesis/Inbox"
+roots = "Retrosynthesis/Inbox"
 
 sql = NativeSql.on(db)
 
 
+def root_paths():
+    paths = roots if isinstance(roots, (list, tuple)) else [roots]
+    return [p.lower().rstrip("/") for p in paths if p and p.strip()]
+
+
 def get_removal_categories():
-    prefix = root.lower()
+    prefixes = root_paths()
     ids = set()
     for c in db.getAll(Category):
         path = c.toPath().lower()
-        if path.startswith(prefix):
-            ids.add(c.id)
+        for prefix in prefixes:
+            if path == prefix or path.startswith(prefix + "/"):
+                ids.add(c.id)
+                break
     return ids
 
 
@@ -40,6 +57,8 @@ def collect_ids(query):
 
 
 def delete_sources(process_ids):
+    if len(process_ids) == 0:
+        return
     pids_str = ", ".join([str(pid) for pid in process_ids])
     query = """
       select distinct link.f_source from tbl_processes p
@@ -62,6 +81,9 @@ def delete_processes(ids):
 
 
 def delete_flows(categories):
+    # the exchanges of the deleted processes are gone at this point, so a
+    # flow that only they used is free now; a flow that a process of
+    # another folder uses stays
     used = collect_ids("select distinct f_flow from tbl_exchanges")
     candidates = get_entities("tbl_flows", categories)
     removals = candidates - used
@@ -69,9 +91,11 @@ def delete_flows(categories):
         flow = db.get(Flow, fid)
         print "Delete flow: %s" % flow.name
         db.delete(flow)
+    return len(removals)
 
 
 def main():
+    print "Cleaning up: %s" % ", ".join(root_paths())
     cids = get_removal_categories()
     if len(cids) == 0:
         print "No categories found"
@@ -79,7 +103,7 @@ def main():
 
     p_candidates = get_entities("tbl_processes", cids)
     if len(p_candidates) == 0:
-        print "Non processes found"
+        print "No processes found"
         return
 
     p_used = collect_ids(
@@ -88,8 +112,11 @@ def main():
     )
 
     p_removals = p_candidates - p_used
+    print "%d process(es) found, %d of them used by a product system" % (
+        len(p_candidates), len(p_candidates) - len(p_removals))
     delete_sources(p_removals)
     delete_processes(p_removals)
-    delete_flows(cids)
+    n = delete_flows(cids)
+    print "Deleted %d process(es) and %d flow(s)" % (len(p_removals), n)
 
 main()
