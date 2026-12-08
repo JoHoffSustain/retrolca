@@ -9,7 +9,8 @@ import retrolca as retro
 def main():
     logging.basicConfig(level=logging.INFO)
     config = Path(__file__).parent.parent / "models/config.yml"
-    tool = retro.ZynthTool(config)
+    # "auto": RingBreaker + USPTO for molecules with a ring, USPTO otherwise
+    tool = retro.ZynthTool(config, policies="auto")
     ctx, _ = retro.IpcContext.of(ipc.Client())
     assert ctx
     builder = retro.ProcessBuilder(

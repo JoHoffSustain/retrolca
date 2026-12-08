@@ -10,7 +10,7 @@ import olca_schema as o
 from rdkit import Chem
 from rdkit.Chem import Draw
 
-from . import losses, oipc, smiles, tool
+from . import losses, oipc, rings, smiles, tool
 from .naming import CIR, NamingService
 from .res import Res, nil, unwrap
 
@@ -107,6 +107,8 @@ class ProcessBuilder:
         max_levels=3,
         max_variants=1,
         protecting_groups: bool = False,
+        ring_variants: int | None = 1,
+        skip_available_ring_closures: bool = True,
         max_swapped_carbons: int = 4,
         telescope_repeated_steps: bool = True,
         max_telescope_steps: int = 4,
@@ -166,6 +168,20 @@ class ProcessBuilder:
                 group, and that reaction is the way dodecylbenzene is
                 made. A reactant smaller than 60% of the product is not
                 compared at all, for the same reason.
+            ring_variants:
+                The maximum number of variants from ring-forming reactions
+                that are created at each level, in addition to the
+                `max_variants` variants of the other reactions. Default is 1,
+                so that a ring closure is always offered but never pushes a
+                route of the general model out of the ranking. `None` puts
+                all reactions into one ranking. Only effective with a
+                retrosynthesis tool that reports the policy of a reaction,
+                such as `ZynthTool`.
+            skip_available_ring_closures:
+                If true (default), reactions that build a ring system which
+                is available in the database are ignored: such a ring is
+                linked and functionalized instead of being closed. If all
+                reactions of a product would be ignored, they are kept.
             telescope_repeated_steps:
                 If true (default), consecutive reactions that apply the same
                 reaction template are merged into one process. A reaction
@@ -288,15 +304,27 @@ class ProcessBuilder:
         self.tool = tool
         self.__expansions: dict[str, Any] = {}
         self.max_variants = max_variants
+        self.ring_variants = ring_variants
         self.max_levels = max_levels
 
         self.protecting_groups = protecting_groups
+        # ring systems that are available in the database are linked
+        # instead of being built; the lookup is shared with the tool, which
+        # uses it to select its expansion policies
+        self.skip_available_ring_closures = skip_available_ring_closures
         self.max_swapped_carbons = max_swapped_carbons
         self.__derivatives: dict[str, str] = {}
         self.telescope_repeated_steps = telescope_repeated_steps
         self.missing_reagent_flow = missing_reagent_flow
         self.__reagent_flows: dict[str, o.Flow] = {}
         self.max_telescope_steps = max(1, max_telescope_steps)
+        self.ring_availability = (
+            getattr(tool, "ring_availability", None) or rings.RingAvailability()
+        )
+        known = {rings.strip_stereo(code) for code in self.providers.data}
+        self.ring_availability.lookup = (
+            lambda ring: ring in known or self.providers.get(ring) is not None
+        )
 
         self.gen_provider: o.TechFlow | None = None
         self.bal_provider: o.TechFlow | None = None
@@ -955,6 +983,7 @@ class ProcessBuilder:
             )
             return []
 
+        candidates = self.__drop_ring_closures(candidates, smiles_code)
         derivatives = {
             id(r): self.__derivative_of(r, smiles_code) for r in candidates
         }
@@ -1320,6 +1349,61 @@ class ProcessBuilder:
             )
         return None
 
+    def __drop_ring_closures(
+        self, candidates: list[tool.Reaction], smiles_code: str
+    ) -> list[tool.Reaction]:
+        """Drops reactions that build a ring that is available.
+
+        A ring system that exists in the database is linked and
+        functionalized, so a reaction that closes it is not a realistic
+        route. If all reactions of a product would be dropped, they are kept,
+        as the product could not be generated otherwise.
+        """
+        if not self.skip_available_ring_closures:
+            return candidates
+        product_rings = set(rings.ring_systems(smiles_code))
+        if not product_rings:
+            return candidates
+        ring_count = rings.ring_count(smiles_code)
+        kept: list[tool.Reaction] = []
+        dropped: set[str] = set()
+        for reaction in candidates:
+            # a reaction only builds a ring when the product has more rings
+            # than its reactants; otherwise a ring system that differs from
+            # the ones of the reactants only belongs to another fused system,
+            # as with a cyclic protecting group
+            if sum(rings.ring_count(c) for c in reaction.smiles) >= ring_count:
+                kept.append(reaction)
+                continue
+            formed = set(product_rings)
+            for code in reaction.smiles:
+                formed -= set(rings.ring_systems(code))
+            available = [
+                f for f in formed if self.ring_availability.is_available(f)
+            ]
+            if available:
+                dropped.update(available)
+            else:
+                kept.append(reaction)
+        if not dropped:
+            return candidates
+        if not kept:
+            log.warning(
+                "All reactions for SMILES=%s build the available ring "
+                "system(s) %s; they are kept as no other route was proposed",
+                smiles_code,
+                ", ".join(sorted(dropped)),
+            )
+            return candidates
+        log.info(
+            "Ignoring %d reaction(s) for SMILES=%s that build the available "
+            "ring system(s) %s",
+            len(candidates) - len(kept),
+            smiles_code,
+            ", ".join(sorted(dropped)),
+        )
+        return kept
+
     def __select_variants(
         self,
         candidates: list[tool.Reaction],
@@ -1328,10 +1412,29 @@ class ProcessBuilder:
     ) -> list[tool.Reaction]:
         """Selects the variants of a product from the sorted candidates.
 
-        The reactions that were ranked last, because they take a derivative
-        of the product apart, stay last after the selection.
+        Ring-forming reactions get their own quota, as the scores of the
+        ring-forming model and of the general model are not comparable: a
+        plausible ring closure can rank below the reactions of the general
+        model and would never be built otherwise.
         """
-        selected = candidates[0 : self.max_variants]
+        if self.ring_variants is None:
+            selected = candidates[0 : self.max_variants]
+            ids = demoted or set()
+            selected.sort(
+                key=lambda r: (id(r) in ids, -r.score * r.feasibility)
+            )
+            return selected
+        ring = [r for r in candidates if r.policy == tool.RING_POLICY]
+        other = [r for r in candidates if r.policy != tool.RING_POLICY]
+        selected = other[0 : self.max_variants] + ring[0 : self.ring_variants]
+        if ring:
+            log.info(
+                "Selected %d reaction(s) of the general model and %d "
+                "ring-forming reaction(s) for SMILES=%s",
+                min(len(other), self.max_variants),
+                min(len(ring), self.ring_variants),
+                smiles_code,
+            )
         ids = demoted or set()
         selected.sort(key=lambda r: (id(r) in ids, -r.score * r.feasibility))
         return selected

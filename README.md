@@ -241,6 +241,48 @@ config = Path(__file__).parent.parent / "models/config.yml"
 tool = r.ZynthTool(config)
 ```
 
+By default, the `uspto` expansion policy is used. With `policies`, other
+policies of the config can be selected, e.g. `"ringbreaker"`, which is
+trained on ring-forming reactions, or `["ringbreaker", "uspto"]` to combine
+both. `return_n` (default 10) sets the number of reactions returned per
+expansion.
+
+```python
+tool = r.ZynthTool(config, policies="auto")
+```
+
+With `policies="auto"`, the policies are chosen for each molecule by its
+ring systems. A ring that is available in the database is linked and
+functionalized, so it does not have to be built; a ring that is not in the
+database cannot be linked either and has to be built. For each molecule,
+`retrolca` therefore extracts the bare ring systems (the rings without
+their substituents) and looks them up in the provider index of the process
+builder. If all ring systems are available, or the molecule has no ring,
+only `uspto` is used; otherwise RingBreaker is added.
+
+The decision thus depends on the background database: the better the
+chemical products are decorated with SMILES codes (see the PubChem
+decorator above), the more ring systems are found. Ring systems that are
+bought but not modelled in the database can be declared available, as whole
+molecules or as ring systems:
+
+```python
+import retrolca.rings as rings
+
+tool = r.ZynthTool(
+    config,
+    policies="auto",
+    ring_availability=rings.RingAvailability(extra_rings=["c1ccsc1"]),
+)
+```
+
+Two limitations: the decision can only be made from the ring itself, so a
+ring that is available but is nevertheless built in the actual synthesis,
+e.g. a highly substituted one, is not recognized. And the parent ring of a
+ring with an exocyclic double bond cannot always be written in its aromatic
+form, so such a ring system may not match the SMILES code of the same ring
+in the database.
+
 </details>
 
 <details>
@@ -466,6 +508,16 @@ and `Retrosynthesis-Policy`.
   are all derivatives of it gets no process either way unless this is
   switched on; its flow is then linked as an input without a provider and
   a warning names it.
+- `ring_variants` (optional, default is `1`) - The maximum number of
+  variants from ring-forming reactions that are created in addition to the
+  `max_variants` variants of the other reactions. The scores of the
+  ring-forming model and of the general model are not comparable, so a
+  plausible ring closure can rank below the reactions of the general model
+  and would never be built. With its own quota it is always offered, and the
+  routes can be compared in openLCA. `None` puts all reactions into one
+  ranking, `0` switches ring-forming reactions off. This only has an effect
+  with a retrosynthesis tool that reports the policy of a reaction, such as
+  `ZynthTool`.
 - `max_swapped_carbons` (optional, default is `4`) - The largest
   hydrocarbon fragment that counts as an exchanged group. A larger
   fragment is a part of the product itself: benzene differs from
@@ -517,6 +569,14 @@ and `Retrosynthesis-Policy`.
   opens when it is added.
 - `max_telescope_steps` (optional, default is `4`) - The maximum number of
   identical steps that are merged into one process.
+- `skip_available_ring_closures` (optional, default is `True`) - Ignores
+  reactions that build a ring system which is available in the database.
+  Such a ring is linked and functionalized instead of being closed, so a
+  reaction closing it is not a realistic route. A reaction counts as
+  ring-forming only if the product has more rings than its reactants, so
+  that e.g. the removal of a cyclic protecting group is not affected. If all
+  reactions of a product would be ignored, they are kept, as the product
+  could not be generated otherwise.
 - `max_variants` (optional, default is `1`) - For a chemical product, the
   retrosynthesis tool can return multiple possible chemical reactions with a
   score for probability and feasibility. It then selects the reaction with the
