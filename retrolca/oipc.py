@@ -41,8 +41,20 @@ class ProviderSelector(Protocol):
 
 
 class DefaultProviderSelector(ProviderSelector):
-    def __init__(self, preferred_location: str = "GLO"):
+    """Selects the provider that is linked for an input.
+
+    A market is preferred over a production process, as a market is what
+    a consumer of the chemical buys, and the location decides only between
+    the processes of the same kind. With `prefer_market` set to False, the
+    kind of process and the location count the same, which is how it was
+    before.
+    """
+
+    def __init__(
+        self, preferred_location: str = "GLO", prefer_market: bool = True
+    ):
         self.preferred_location = preferred_location
+        self.prefer_market = prefer_market
 
     @override
     def select(self, providers: list[o.TechFlow]) -> o.TechFlow | None:
@@ -62,12 +74,21 @@ class DefaultProviderSelector(ProviderSelector):
             return 0.0
         score = 0.0
         if p.flow.name and p.provider.name:
-            market_prefix = "market for " + p.flow.name
-            prod_prefix = p.flow.name + " production"
-            if p.provider.name.startswith(market_prefix):
-                score += 8
-            elif p.provider.name.startswith(prod_prefix):
-                score += 5
+            name = p.provider.name
+            kind = 0.0
+            if name.startswith("market for " + p.flow.name) or name.startswith(
+                "market group for " + p.flow.name
+            ):
+                kind = 8
+            elif name.startswith(p.flow.name + " production"):
+                kind = 5
+            elif name.startswith("market for ") or name.startswith(
+                "market group for "
+            ):
+                kind = 4
+            # a market is what a consumer of the chemical buys, so it
+            # outweighs the location of a process of another kind
+            score += kind * 100 if self.prefer_market else kind
 
         if p.provider.location:
             if p.provider.location == self.preferred_location:

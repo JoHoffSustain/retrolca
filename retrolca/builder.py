@@ -1,5 +1,6 @@
 import base64
 import collections
+import dataclasses
 import io
 import logging
 from typing import Any
@@ -14,6 +15,11 @@ from .naming import CIR, NamingService
 from .res import Res, nil, unwrap
 
 log = logging.getLogger(__name__)
+
+
+def _atoms(counts: dict[str, int]) -> str:
+    """Formats atom counts as e.g. 'Na 1, H 2'."""
+    return ", ".join(f"{s} {n}" for s, n in sorted(counts.items())) or "-"
 
 
 def _find_provider(
@@ -42,6 +48,38 @@ def _provider_name(p: o.TechFlow) -> str:
     return p.provider.name if p.provider and p.provider.name else "?"
 
 
+def _linked(p: o.TechFlow | None, instead: str | None = None) -> str:
+    """The name of a linked process, for the report of a build."""
+    if p:
+        return _provider_name(p)
+    return instead if instead else "absent"
+
+
+@dataclasses.dataclass
+class _Counters:
+    """What a build did, for the report at the end of it."""
+
+    processes: int = 0
+    """The processes that were created and stored."""
+
+    flows: int = 0
+    """The product flows that were created from a SMILES code."""
+
+    unlinked: int = 0
+    """The inputs that were linked without a provider."""
+
+    reagents: int = 0
+    """The processes that got an input for a missing reagent."""
+
+    formulas: set[str] = dataclasses.field(default_factory=set)
+    """The formulas of those missing reagents."""
+
+    unbalanced: list[tuple[str, float, str]] = dataclasses.field(
+        default_factory=list
+    )
+    """The processes that do not close by mass: name, gap in kg, reason."""
+
+
 class ProcessBuilder:
     def __init__(
         self,
@@ -49,6 +87,7 @@ class ProcessBuilder:
         tool: tool.RetroTool,
         max_levels=3,
         max_variants=1,
+        missing_reagent_flow: bool = True,
         gen_process: str | None = None,
         bal_process: str | None = None,
         naming: NamingService = CIR(),
@@ -74,6 +113,26 @@ class ProcessBuilder:
             max_variants:
                 The maximum number of process variants that can be created at
                 each level. Default is 1.
+            missing_reagent_flow:
+                If true (default), a reaction the reactants of which are
+                incomplete gets an input flow for the reagent that is
+                missing. A retrosynthesis tool returns the precursors of a
+                reaction and often not its reagents, e.g. the chlorinating
+                agent of a chlorination, so the product carries atoms that
+                no reactant brings. The flow stands for that reagent and
+                carries the mass of the missing atoms, which is the mass
+                the reagent brings into the product and therefore the
+                smallest mass it can have. It is named after the elements
+                it covers, e.g. `missing reagent, ClH`, is linked without a
+                provider, and has to be replaced by the real reagent, which
+                usually brings more mass and its own by-products: a missing
+                chlorine can come from chlorine itself, from hydrogen
+                chloride, from thionyl chloride and from several more, and
+                that choice is a modelling decision and not arithmetic.
+                Hydrogen is the exception that is completed with the real
+                molecule, as it can only be H2. The flow is not part of the
+                yield losses, so no excess and no emission is calculated
+                from it.
             gen_process:
                 An optional ID of a generic chemical production process that
                 should be linked to the generated processes. This process needs
@@ -147,12 +206,15 @@ class ProcessBuilder:
         self.ctx = ctx
         log.info("Build provider and flow index")
         all_flows = ctx.client.get_all(o.Flow)
+        self.__count = _Counters()
         self.providers = oipc.ProviderIndex.of(ctx, all_flows)
         self.flows = oipc.FlowIndex.of(ctx, all_flows)
         self.tool = tool
         self.max_variants = max_variants
         self.max_levels = max_levels
 
+        self.missing_reagent_flow = missing_reagent_flow
+        self.__reagent_flows: dict[str, o.Flow] = {}
 
         self.gen_provider: o.TechFlow | None = None
         self.bal_provider: o.TechFlow | None = None
@@ -168,8 +230,20 @@ class ProcessBuilder:
         if waste_provider and not _is_waste(ctx, waste_provider):
             log.error("The waste process must treat a waste flow; ignored")
             waste_provider = None
+        if not self.bal_provider:
+            log.warning(
+                "No balancing process given: the reactants of a reaction "
+                "weigh less or more than its product, so no generated "
+                "process will close by mass. Pass bal_process to take the "
+                "difference up, as a waste output when it is a waste "
+                "treatment process, as an avoided product otherwise."
+            )
         if not waste_process and _is_waste(ctx, self.bal_provider):
             waste_provider = self.bal_provider
+            self.__waste_is_bal = True
+        else:
+            self.__waste_is_bal = False
+        self.waste_provider = waste_provider
         self.naming = naming
 
         self.yield_model: losses.YieldModel | None = None
@@ -356,6 +430,9 @@ class ProcessBuilder:
                 process.other_properties["Retrosynthesis-Emission-Share"] = (
                     self.yield_model.emission_share
                 )
+            self.__check_balance(
+                process, input_mass, counts, smiles_code, category
+            )
 
             # Store the process only after its inputs have been resolved and
             # register it as the provider for this product afterwards. If the
@@ -363,14 +440,275 @@ class ProcessBuilder:
             # an ancestor would be short-circuited by the provider index and
             # the path filter could not cut the cycle.
             self.ctx.client.put(process)
+            self.__count.processes += 1
             if variant == 1:
                 self.providers.put(smiles_code, process)
             log.info("Stored process %s", process.name)
             processes.append(process)
 
-        if level == 0 and self.yield_model:
-            self.yield_model.log_summary()
+        if level == 0:
+            self.log_report()
         return processes
+
+    def log_report(self) -> None:
+        """Reports what the build did, and resets the counters.
+
+        It is written at the end of every build of a target, i.e. of every
+        call of `build` with the default level. A run that builds several
+        targets therefore gets one report per target.
+        """
+        c = self.__count
+        log.info("--- retrolca build report ---")
+        log.info(
+            "Processes:        %d created, %d close by mass, %d do not",
+            c.processes,
+            c.processes - len(c.unbalanced),
+            len(c.unbalanced),
+        )
+        log.info("Product flows:    %d created from a SMILES code", c.flows)
+        log.info(
+            "Unlinked inputs:  %d (maximum level reached, or the tool "
+            "returned no reaction)",
+            c.unlinked,
+        )
+        log.info(
+            "Missing reagents: %d process(es), for %s",
+            c.reagents,
+            ", ".join(sorted(c.formulas)) if c.formulas else "-",
+        )
+        log.info("Generic process:  %s", _linked(self.gen_provider))
+        log.info("Balancing:        %s", _linked(self.bal_provider))
+        log.info(
+            "Waste treatment:  %s",
+            _linked(
+                self.waste_provider,
+                "the balancing process" if self.__waste_is_bal else None,
+            ),
+        )
+        if self.yield_model:
+            self.yield_model.log_summary()
+        if c.unbalanced:
+            log.warning(
+                "%d process(es) do not close by mass; the difference is on "
+                "each of them as Retrosynthesis-Balance-Gap",
+                len(c.unbalanced),
+            )
+            for name, gap, hint in sorted(c.unbalanced, key=lambda r: -r[1])[
+                :25
+            ]:
+                log.warning("  %.5f kg  %s (%s)", gap, name, hint)
+        self.__count = _Counters()
+
+    @staticmethod
+    def __element_gap(
+        counts: "collections.Counter[str]", product: str
+    ) -> dict[str, int] | None:
+        """The atoms that leave the reaction, per element.
+
+        A positive number is an atom that leaves with the by-products, a
+        negative one an atom the reaction is short of, i.e. an atom the
+        product carries that no reactant brings. None if an atom count of
+        a molecule could not be determined.
+        """
+        out = smiles.atom_counts(product)
+        if not out:
+            return None
+        into: dict[str, int] = {}
+        for code, factor in counts.items():
+            counts_i = smiles.atom_counts(code)
+            if not counts_i:
+                return None
+            for symbol, n in counts_i.items():
+                into[symbol] = into.get(symbol, 0) + factor * n
+        gap = {
+            s: into.get(s, 0) - out.get(s, 0) for s in set(into) | set(out)
+        }
+        return {s: n for s, n in gap.items() if n != 0}
+
+    @staticmethod
+    def __carried_hydrogen(leaving: dict[str, int]) -> int:
+        """The hydrogen that leaves with the by-products of a reduction.
+
+        When hydrogen is the only element a reaction is short of, it is a
+        reduction, and the reagent brings more hydrogen than the product
+        keeps: the atoms that leave take hydrogen with them, an oxygen as
+        water, a nitrogen as ammonia, a halogen as a hydrogen halide. Zero
+        when an atom leaves that cannot be carried away like that, as the
+        by-product is then something else and the missing hydrogen is only
+        what the product itself carries.
+        """
+        carried = 0
+        for symbol, n in leaving.items():
+            if symbol == "H" or n <= 0:
+                continue
+            if symbol == "O":
+                carried += 2 * n  # leaves as water
+            elif symbol == "N":
+                carried += 3 * n  # leaves as ammonia
+            elif symbol in smiles.HALOGENS:
+                carried += n  # leaves as a hydrogen halide
+            else:
+                return 0  # an atom that does not leave with hydrogen
+        return carried
+
+    def __add_missing_reagent(
+        self,
+        process: o.Process,
+        missing: dict[str, int],
+        product: str,
+        category: str | None,
+    ) -> float:
+        """Adds an input for the reagent the tool did not return.
+
+        The amount is the mass of the missing atoms per kg of product,
+        which is the mass that reagent brings into the product and so the
+        smallest mass it can have. Returns that mass, or 0 when it could
+        not be determined.
+        """
+        mass = smiles.element_mass(missing)
+        mm = smiles.mol_weight(product)
+        if not mass or not mm:
+            return 0.0
+        amount = mass / mm
+        formula = smiles.formula_of(missing)
+        flow = self.__reagent_flows.get(formula)
+        if flow is None:
+            flow = o.new_product(f"missing reagent, {formula}", self.ctx.mass)
+            flow.category = category
+            flow.formula = formula
+            flow.description = (
+                "This flow stands for a reagent that the retrosynthesis tool "
+                "did not return. The product of the reaction carries the "
+                "atoms of this flow and no reactant brings them. The amount "
+                "is the mass of those atoms, which is the smallest mass the "
+                "reagent can have; the real reagent usually brings more mass "
+                "and its own by-products, so replace this flow by it. It is "
+                "not part of the yield losses of the process."
+            )
+            flow.other_properties = {
+                "Retrosynthesis-Missing-Elements": _atoms(missing)
+            }
+            self.ctx.client.put(flow)
+            self.__reagent_flows[formula] = flow
+        inp = o.new_input(process, flow, amount, self.ctx.kg)
+        inp.flow_property = self.ctx.mass.to_ref()
+        inp.description = (
+            "the reagent the retrosynthesis tool did not return; replace it "
+            "by the real one"
+        )
+        process.other_properties = process.other_properties or {}
+        process.other_properties["Retrosynthesis-Missing-Reagent"] = formula
+        self.__count.reagents += 1
+        self.__count.formulas.add(formula)
+        log.warning(
+            "The reactants of '%s' are incomplete, the reaction is short of "
+            "%s; added the input 'missing reagent, %s' with %.5f kg, which "
+            "has to be replaced by the real reagent",
+            process.name,
+            _atoms(missing),
+            formula,
+            amount,
+        )
+        return amount
+
+    def __check_balance(
+        self,
+        process: o.Process,
+        stoich_mass: float,
+        counts: "collections.Counter[str]",
+        product: str,
+        category: str | None = None,
+    ):
+        """Checks the balance of a generated process, by element and by mass.
+
+        Per kg of product, the stoichiometric reactant mass minus 1 kg is the
+        mass of the by-products, which is linked to the balancing process.
+        The mass alone can hide a missing element behind an excess of
+        another, e.g. a sodium that no reactant brings while a water leaves,
+        so the atoms of the reactants and of the product are compared
+        element by element as well. An element the product carries and no
+        reactant brings means that the retrosynthesis tool did not return
+        all reactants, hydrogen above all. The yield losses are not part of
+        the check, as they are balanced by construction.
+        """
+        gap = stoich_mass - 1.0
+        leaving = self.__element_gap(counts, product)
+        missing = (
+            {s: -n for s, n in leaving.items() if n < 0} if leaving else {}
+        )
+        if missing and self.missing_reagent_flow:
+            if set(missing) == {"H"}:
+                # a reduction: the reagent brings the hydrogen the product
+                # keeps and the hydrogen that leaves with the by-products
+                missing["H"] += self.__carried_hydrogen(leaving or {})
+            added = self.__add_missing_reagent(
+                process, missing, product, category
+            )
+            if added:
+                # the atoms are brought in by that flow now, so what is
+                # left is the mass of the by-products
+                stoich_mass += added
+                gap = stoich_mass - 1.0
+                leaving = {
+                    s: n + missing.get(s, 0)
+                    for s, n in (leaving or {}).items()
+                }
+                leaving = {s: n for s, n in leaving.items() if n > 0}
+                missing = {}
+        if missing:
+            self.__count.unbalanced.append(
+                (process.name or "", abs(gap), "the reactants are incomplete")
+            )
+            log.warning(
+                "Balance of '%s' does not close: the reaction is short of "
+                "%s; the reactants are incomplete, i.e. the retrosynthesis "
+                "tool did not return every reactant (reactants %.5f kg, "
+                "product 1 kg)",
+                process.name,
+                _atoms(missing),
+                stoich_mass,
+            )
+            return
+        # 0.1 g per kg of product. The molar masses of the flows are
+        # stored as a conversion factor with a few digits, so the mass of
+        # a balanced reaction misses the kg by some milligrams; an atom
+        # that is really missing weighs far more, as even one hydrogen of
+        # a molecule of 1000 g/mol is a gram per kg.
+        if abs(gap) <= 1e-4:
+            return
+        if gap < 0:
+            # no element is missing, so the amounts and not the reactants
+            # are the problem, e.g. a molar mass that does not fit a flow
+            hint = (
+                "no element is missing, so a molar mass of a flow does not "
+                "fit its SMILES code"
+            )
+        elif not self.bal_provider:
+            hint = (
+                f"no balancing process takes up the by-products "
+                f"({_atoms(leaving or {})})"
+            )
+        else:
+            return
+        self.__count.unbalanced.append((process.name or "", abs(gap), hint))
+        process.other_properties = process.other_properties or {}
+        process.other_properties["Retrosynthesis-Balance-Gap"] = round(
+            abs(gap), 5
+        )
+        process.description = (
+            f"{process.description or ''}\n\nThe mass balance of this "
+            f"process does not close: {stoich_mass:.5f} kg of reactants "
+            f"for 1 kg of product, a difference of {abs(gap):.5f} kg; "
+            f"{hint}."
+        ).strip()
+        log.warning(
+            "Mass balance of '%s' does not close: reactants %.5f kg, "
+            "product 1 kg (gap %.5f kg); %s",
+            process.name,
+            stoich_mass,
+            abs(gap),
+            hint,
+        )
 
     def __get_reactions(
         self,
@@ -488,7 +826,10 @@ class ProcessBuilder:
         # without a provider so that the generated process does not silently
         # miss this input.
         flow = self.__resolve_product(smiles_code, category=category)
-        return o.TechFlow(flow=flow.to_ref()) if flow else None
+        if not flow:
+            return None
+        self.__count.unlinked += 1
+        return o.TechFlow(flow=flow.to_ref())
 
     def __resolve_product(
         self,
@@ -506,6 +847,7 @@ class ProcessBuilder:
             return None
         assert flow
         self.flows.data[smiles_code] = flow
+        self.__count.flows += 1
         return flow
 
     def __add_reaction_source(

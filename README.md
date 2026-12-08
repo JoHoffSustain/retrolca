@@ -510,9 +510,56 @@ and `Retrosynthesis-Policy`.
   tried first. A database without a fitting system gets a warning and no
   entry rather than an entry that cannot be read.
 
+Where several processes produce a chemical, the provider that is linked is
+selected by `DefaultProviderSelector`, which prefers a market over a
+production process, as a market is what a consumer of the chemical buys;
+the location decides between the processes of the same kind. Pass
+`prefer_market=False` to weigh the kind of process and the location the
+same.
+
 Note that the balancing flow (`bal_process`) covers the by-products of the
 reaction, e.g. the water of a condensation. It is calculated from the
 stoichiometric amounts only and does not change with the yield.
+
+The balance of a generated process is checked by element and by mass. The
+mass alone can hide a missing element behind an excess of another, e.g. a
+sodium that no reactant brings while a water leaves, so the atoms of the
+reactants and of the product are compared element by element as well. An
+element the product carries and no reactant brings means that the
+retrosynthesis tool did not return every reactant. It returns the
+precursors of a reaction and often not its reagents, so the chlorinating
+agent of a chlorination or the base of a salt formation is simply absent.
+With `missing_reagent_flow` (default), those atoms become an input flow of
+their own, `missing reagent, Cl`, with the mass of the atoms per kg of
+product. That mass is the smallest the reagent can have, as it is the mass
+it brings into the product, and the flow has no provider, so it stands out
+as the one input of the process that has to be replaced. Replacing it is a
+modelling decision rather than arithmetic: a missing chlorine can come
+from chlorine itself, from hydrogen chloride, from thionyl chloride and
+from several more, and each brings more mass and its own by-products.
+Hydrogen is covered by the same flow. When hydrogen is the only element a
+reaction is short of, the reaction is a reduction, and the reagent brings
+more of it than the product keeps: the atoms that leave take hydrogen with
+them, an oxygen as water, a nitrogen as ammonia, a halogen as a hydrogen
+halide. The flow therefore carries both, so a nitro group reduced to an
+amine gives `missing reagent, H6` and not `H2`, and the by-products of the
+reaction come out as the two water they are.
+
+The flow is not part of the yield losses, so no excess and no emission is
+calculated from it, and the process keeps the elements it was short of in
+`Retrosynthesis-Missing-Reagent`.
+
+Above 1 kg of reactants per kg of product without a balancing process, a
+warning names the by-products that nothing takes up. A process whose balance
+does not close keeps the difference as the additional property
+`Retrosynthesis-Balance-Gap` and says so in its description, so it can be
+seen in openLCA and not only in the log, and a build that generated such
+processes lists them at the end, the largest difference first. Without a
+balancing process, none of the generated processes closes by mass, so this
+is said once when the builder is created rather than only per process. These are not named
+as molecules: the atoms are known (`Cl 1, H 1` for the hydrogen chloride
+of an esterification with an acid chloride), the mass of them is the gap,
+and the whole gap goes to the one balancing flow of `bal_process`.
 
 As shown in the example above, the `build` method is then used to generate the
 process chains. The same builder instance can be used to build process chains
@@ -541,6 +588,35 @@ generating a duplicate process.
 
 </details>
 
+
+### The report of a build
+
+Every `build` of a target writes a report when it is done, so that the run
+does not have to be read line by line to see what came out of it:
+
+```
+INFO retrolca.builder: --- retrolca build report ---
+INFO retrolca.builder: Processes:        34 created, 27 close by mass, 7 do not
+INFO retrolca.builder: Product flows:    19 created from a SMILES code
+INFO retrolca.builder: Unlinked inputs:  5 (maximum level reached, or the tool returned no reaction)
+INFO retrolca.builder: Missing reagents: 7 process(es), for ClH, H2
+INFO retrolca.builder: Generic process:  absent
+INFO retrolca.builder: Balancing:        treatment of spent solvent mixture, hazardous waste incineration
+INFO retrolca.builder: Waste treatment:  the balancing process
+INFO retrolca.losses:  Direct emissions: 12 substance(s) matched an elementary flow, 2 were not present and were created (run total)
+```
+
+The lines of the processes, the flows, the unlinked inputs and the missing
+reagents are those of this target. The three linked processes are those of
+the builder and are reported on every target, as a `gen_process` or a
+`bal_process` that was not given is easy to miss while the build looks
+perfectly healthy otherwise. The elementary flows of the direct emissions
+are counted over the whole run, because a flow that was created for one
+target is matched for the next one. The processes that do not close by
+mass follow the report as warnings, the largest difference first.
+
+The report can also be written on demand with `builder.log_report()`,
+which resets the counters of the target as the end of a build does.
 
 ### Expanding existing processes
 

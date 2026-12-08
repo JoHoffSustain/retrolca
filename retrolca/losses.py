@@ -295,9 +295,15 @@ class YieldModel:
         )
 
     def log_summary(self) -> None:
+        """Reports the elementary flows of the direct emissions.
+
+        The numbers are those of the whole run and not of a single target,
+        as an elementary flow that was created for one target is matched
+        for the next one.
+        """
         log.info(
-            "Direct emissions: %d substance(s) mapped to existing elementary "
-            "flows, %d new elementary flow(s) created",
+            "Direct emissions: %d substance(s) matched an elementary flow, "
+            "%d were not present and were created (run total)",
             len(self.matched),
             len(self.created_flows),
         )
