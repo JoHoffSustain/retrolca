@@ -190,13 +190,50 @@ class AskcosClient(RetroTool):
         config: AskcosLogin,
         model: str | None = None,
         options: dict[str, Any] | None = None,
+        biosynthesis: bool = False,
     ):
+        """Connects to an ASKCOS server.
+
+        Args:
+            config:
+                The address and the login of the server.
+            model:
+                The template set that answers, e.g. AskcosModel.REAXYS.
+                Pass it: without it Pistachio is used, while the API falls
+                back to Reaxys for options that name no model, so neither
+                fallback is a safe default.
+            options:
+                The full request options. The model is injected into a
+                copy of them when a request is built, so the dictionary
+                given here is not modified and can be shared between
+                clients.
+            biosynthesis:
+                If true, the biocatalysis template set of the model is
+                asked instead of its general one, `reaxys_biocatalysis`
+                for `reaxys`. The reactions of a fermentation or of an
+                enzymatic step are in that set, so a bio-based chemical is
+                not found without it. A model that has no biocatalysis
+                counterpart is used as it is, with a line in the log.
+        """
         self.session = requests.Session()
         self.endpoint = config.endpoint.strip().rstrip("/")
 
         # we include the model name into the ID because the ID
         # is used as cache-key for example and different models
         # give of course different results.
+        self.biosynthesis = biosynthesis
+        if biosynthesis and model:
+            bio = AskcosModel.bio_based(model)
+            if bio == model:
+                log.info(
+                    "Model '%s' has no biocatalysis template set; it is "
+                    "asked as it is",
+                    model,
+                )
+            else:
+                log.info("Biosynthesis: '%s' is asked instead of '%s'",
+                         bio, model)
+            model = bio
         if model is None:
             log.warning(
                 "No ASKCOS model given; '%s' is used. The model decides the "

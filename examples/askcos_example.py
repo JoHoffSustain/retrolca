@@ -5,6 +5,20 @@ import olca_ipc as ipc
 
 import retrolca as retro
 
+# The template set that answers. Pass it explicitly: without a model the
+# client uses Pistachio.
+MODEL = retro.AskcosModel.REAXYS
+
+# Set this for a chemical that is made by fermentation or with enzymes,
+# e.g. sorbitol from glucose. The biocatalysis set of the model is then
+# asked, reaxys_biocatalysis instead of reaxys, as the reactions of such a
+# route are in that set and not in the general one.
+BIOSYNTHESIS = False
+
+# The category this run writes to. It carries the model, so that the
+# results of two models can be compared in openLCA.
+CATEGORY = f"ASKCOS/{MODEL}/Inbox"
+
 
 def main():
     log.basicConfig(
@@ -17,11 +31,9 @@ def main():
     ctx, err = retro.IpcContext.of(ipc.Client())
     assert ctx, err
 
-    # the template set that ASKCOS should ask; without it the client
-    # cannot say which model produced a result
-    model = retro.AskcosModel.REAXYS
-
-    with retro.AskcosClient(login, model=model) as tool:
+    with retro.AskcosClient(
+        login, model=MODEL, biosynthesis=BIOSYNTHESIS
+    ) as tool:
         builder = retro.ProcessBuilder(
             ctx,
             tool,
@@ -31,7 +43,7 @@ def main():
         builder.build(
             "CC(=O)Nc1ccc(O)cc1",
             name="paracetamol",
-            category=f"ASKCOS/{model}/Inbox",
+            category=CATEGORY,
         )
 
 

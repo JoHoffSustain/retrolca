@@ -364,6 +364,19 @@ back to Reaxys for options that name no model, so neither fallback is a safe
 default to rely on. A model given as an argument is written into every entry
 of `retro_backend_options`, so it also overrides a model named in the options.
 
+For a chemical that is made by fermentation or with enzymes, pass
+`biosynthesis=True`: the biocatalysis template set of the model is then
+asked, `reaxys_biocatalysis` instead of `reaxys`, as the reactions of such
+a route are in that set and not in the general one. A model that has no
+biocatalysis counterpart is asked as it is, with a line in the log. The
+switch belongs to the client and not to the process builder, as it decides
+which template set is asked, and the builder never talks to the backend
+about models; see `examples/askcos_example.py`.
+
+```python
+client = r.AskcosClient(login, model=r.AskcosModel.REAXYS, biosynthesis=True)
+```
+
 The options are part of the ID of the client and therefore of the cache key.
 Changing a threshold, a template limit or the fast filter changes the answer,
 and a cache that only knew the model would serve the answer of the previous
