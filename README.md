@@ -438,11 +438,42 @@ openLCA which model proposed the route. The same values are stored as the
 additional properties `Retrosynthesis-Score`, `Retrosynthesis-Feasibility`
 and `Retrosynthesis-Policy`.
 
+- `protecting_groups` (optional, default is `False`) - Whether reactions
+  that take a derivative of the product apart are built. Policies trained
+  on patent reactions are full of protecting-group chemistry, so the
+  best-scored route to a molecule is often the deprotection of a protected
+  form of that same molecule, and a build can spend most of its variants
+  on such steps. For an inventory they add a process whose input is the
+  product itself under another name, so by default they are not built at
+  all. A reactant that contains the whole product carries it with a group
+  on top, as a protected form does. A reactant that differs from the
+  product only by a hydrocarbon fragment carries another alkyl group at
+  the same place, as the methyl ester of an acid does next to its ethyl
+  ester. A reactant that carries more hydrogen on its nitrogen, oxygen or
+  sulfur than the product is the freer form of it, an acid next to its
+  ester, and is not one of these, as that reaction builds the group
+  instead of exchanging it.
+
+  With `protecting_groups=True`, for work on pharmaceutical chemistry
+  where these steps are the subject, the reactions are built, ranked
+  behind the reactions that build the product, and marked: the name of
+  the process ends in `| protecting group`, its description says which
+  reactant is the derivative, and the reason is stored as the additional
+  property `Retrosynthesis-Protecting-Group`. A product whose reactions
+  are all derivatives of it gets no process either way unless this is
+  switched on; its flow is then linked as an input without a provider and
+  a warning names it.
+- `max_swapped_carbons` (optional, default is `4`) - The largest
+  hydrocarbon fragment that counts as an exchanged group. A larger
+  fragment is a part of the product itself: benzene differs from
+  dodecylbenzene by a dodecyl group, and that reaction is the way
+  dodecylbenzene is made. A reactant smaller than 60% of the product is
+  not compared at all, for the same reason.
 - `telescope_repeated_steps` (optional, default is `True`) - Merges
   consecutive reactions that apply the same reaction template into one
   process. A substitution is often carried out several times at the same
-  site, e.g. three times on a trichloride, in one operation and without
-  isolating the intermediates. The retrosynthesis tool returns these steps
+  site, e.g. once at each of the equivalent positions of a symmetric
+  substrate, in one operation and without isolating the intermediates. The retrosynthesis tool returns these steps
   one by one, so without merging every step becomes a process of its own,
   with its own generic production and yield losses. A reactant is only
   merged when the same template applies to it, the step consumes one of the
@@ -652,6 +683,7 @@ INFO retrolca.builder: --- retrolca build report ---
 INFO retrolca.builder: Processes:        34 created, 27 close by mass, 7 do not
 INFO retrolca.builder: Product flows:    19 created from a SMILES code
 INFO retrolca.builder: Unlinked inputs:  5 (maximum level reached, or the tool returned no reaction)
+INFO retrolca.builder: Protecting group: 18 reaction(s) dropped
 INFO retrolca.builder: Merged steps:     4 process(es) cover 11 identical step(s)
 INFO retrolca.builder: Missing reagents: 7 process(es), for ClH, H2
 INFO retrolca.builder: Generic process:  absent
@@ -660,13 +692,14 @@ INFO retrolca.builder: Waste treatment:  the balancing process
 INFO retrolca.losses:  Direct emissions: 12 substance(s) matched an elementary flow, 2 were not present and were created (run total)
 ```
 
-The lines of the processes, the flows, the unlinked inputs, the merged
-steps and the missing reagents are those of this target. The three linked
-processes are those of the builder and are reported on every target, as a
-`gen_process` or a `bal_process` that was not given is easy to miss while
-the build looks perfectly healthy otherwise. The elementary flows of the direct emissions
-are counted over the whole run, because a flow that was created for one
-target is matched for the next one. The processes that do not close by
+The lines of the processes, the flows, the unlinked inputs, the
+protecting-group reactions, the merged steps and the missing reagents are
+those of this target. The three linked processes are those of the builder
+and are reported on every target, as a `gen_process` or a `bal_process`
+that was not given is easy to miss while the build looks perfectly healthy
+otherwise. The elementary flows of the direct emissions are counted over
+the whole run, because a flow that was created for one target is matched
+for the next one. The processes that do not close by
 mass follow the report as warnings, the largest difference first.
 
 A build of five levels with five variants each generates processes by the

@@ -78,6 +78,9 @@ class _Counters:
     unlinked: int = 0
     """The inputs that were linked without a provider."""
 
+    derivatives: int = 0
+    """The derivative-taking reactions that were dropped, or built."""
+
     merged: int = 0
     """The processes that merged more than one identical step."""
 
@@ -103,6 +106,8 @@ class ProcessBuilder:
         tool: tool.RetroTool,
         max_levels=3,
         max_variants=1,
+        protecting_groups: bool = False,
+        max_swapped_carbons: int = 4,
         telescope_repeated_steps: bool = True,
         max_telescope_steps: int = 4,
         missing_reagent_flow: bool = True,
@@ -131,12 +136,41 @@ class ProcessBuilder:
             max_variants:
                 The maximum number of process variants that can be created at
                 each level. Default is 1.
+            protecting_groups:
+                If false (default), a reaction that takes a derivative of
+                the product apart is not built. Policies trained on patent
+                reactions are full of protecting-group chemistry, so the
+                best-scored route to a molecule is often the deprotection
+                of a protected form of that same molecule, and a build can
+                spend most of its variants on such steps. They are a step
+                of a synthesis and not a synthesis, and for an inventory
+                they add a process whose input is the product itself under
+                another name. A reactant counts as a derivative when it
+                contains the whole product, or when it differs from the
+                product only by a group of at most `max_swapped_carbons`
+                carbons and has no more polar hydrogen than the product.
+                If true, those reactions are built, ranked behind the
+                others, and marked: the name of the process ends in
+                `| protecting group`, and it carries the reason as the
+                property `Retrosynthesis-Protecting-Group`. A product
+                whose reactions are all derivatives gets no process, and
+                its flow is linked as an input without a provider, which
+                is reported.
+            max_swapped_carbons:
+                The largest group of carbons by which a reactant may
+                differ from the product and still count as a derivative
+                of it, default 4. A larger group is a part of the product
+                itself: benzene differs from dodecylbenzene by a dodecyl
+                group, and that reaction is the way dodecylbenzene is
+                made. A reactant smaller than 60% of the product is not
+                compared at all, for the same reason.
             telescope_repeated_steps:
                 If true (default), consecutive reactions that apply the same
                 reaction template are merged into one process. A reaction
                 that substitutes one group is often applied several times at
-                the same site, e.g. three times on a trichloride. The
-                retrosynthesis tool returns these steps one by one, although
+                the same site, e.g. once at each of the equivalent
+                positions of a symmetric substrate. The retrosynthesis
+                tool returns these steps one by one, although
                 they are carried out in one operation and the intermediates
                 are not isolated. Merging them avoids a separate process,
                 with its own generic production and yield losses, for every
@@ -254,6 +288,9 @@ class ProcessBuilder:
         self.max_variants = max_variants
         self.max_levels = max_levels
 
+        self.protecting_groups = protecting_groups
+        self.max_swapped_carbons = max_swapped_carbons
+        self.__derivatives: dict[str, str] = {}
         self.telescope_repeated_steps = telescope_repeated_steps
         self.missing_reagent_flow = missing_reagent_flow
         self.__reagent_flows: dict[str, o.Flow] = {}
@@ -400,6 +437,9 @@ class ProcessBuilder:
         processes = []
         for reaction in reactions:
             variant += 1
+            derivative = self.__derivatives.pop(
+                smiles.reaction_smiles(reaction.smiles, smiles_code), None
+            )
             reaction, steps, merged_keys = self.__telescope(
                 reaction, smiles_code
             )
@@ -418,6 +458,7 @@ class ProcessBuilder:
                 category,
                 level,
                 steps,
+                derivative,
             )
 
             input_mass = 0.0
@@ -534,6 +575,11 @@ class ProcessBuilder:
             c.unlinked,
         )
         log.info(
+            "Protecting group: %d reaction(s) %s",
+            c.derivatives,
+            "built and marked" if self.protecting_groups else "dropped",
+        )
+        log.info(
             "Merged steps:     %d process(es) cover %d identical step(s)",
             c.merged,
             c.merged_steps,
@@ -580,6 +626,50 @@ class ProcessBuilder:
                     REPORT_DETAILS,
                 )
         self.__count = _Counters()
+
+    def __derivative_of(
+        self, reaction: tool.Reaction, product: str
+    ) -> str | None:
+        """Does the reaction take a derivative of the product apart?
+
+        Two kinds of reactant are a derivative rather than a building
+        block. One that contains the whole product carries it with a group
+        on top, as a protected form does, so the reaction removes that
+        group. One that differs from the product only by a hydrocarbon
+        fragment carries another alkyl group at the same place, as the
+        methyl ester of an acid does next to its ethyl ester, so the
+        reaction exchanges one group for another. Neither builds the
+        product, and a chain of them walks through the protected forms of
+        one molecule instead of reaching its raw materials.
+
+        The reactant has to be of the size of the product, and the fragment
+        small, as a larger hydrocarbon fragment is a part of the product
+        itself: benzene differs from dodecylbenzene by a dodecyl
+        group, and that reaction is the way dodecylbenzene is made.
+        """
+        atoms = smiles.heavy_atoms(product)
+        if not atoms:
+            return None
+        for code in (smiles.canonicalize(si) for si in reaction.smiles):
+            if smiles.contains(code, product):
+                return f"{code} contains the whole product"
+            if smiles.heavy_atoms(code) < 0.6 * atoms:
+                continue
+            # a reactant with more hydrogen on its nitrogen, oxygen or
+            # sulfur is the freer form of the product, an acid next to its
+            # ester: that reaction builds the group instead of exchanging it
+            if smiles.polar_hydrogens(code) > smiles.polar_hydrogens(product):
+                continue
+            gap = self.__element_gap(collections.Counter([code]), product)
+            if gap is None or set(gap) - {"C", "H"}:
+                continue
+            carbons = abs(gap.get("C", 0))
+            if 0 < carbons <= self.max_swapped_carbons:
+                return (
+                    f"{code} differs from the product by {_atoms(
+                        {s: abs(n) for s, n in gap.items()})} only"
+                )
+        return None
 
     @staticmethod
     def __element_gap(
@@ -852,10 +942,58 @@ class ProcessBuilder:
             )
             return []
 
-        candidates.sort(key=lambda r: r.score * r.feasibility, reverse=True)
-        if len(candidates) > self.max_variants:
-            candidates = candidates[0 : self.max_variants]
-        return candidates
+        derivatives = {
+            id(r): self.__derivative_of(r, smiles_code) for r in candidates
+        }
+        demoted = [r for r in candidates if derivatives[id(r)]]
+        if not demoted:
+            candidates.sort(key=lambda r: -r.score * r.feasibility)
+            return self.__select_variants(candidates, smiles_code)
+        reasons = "; ".join(sorted({derivatives[id(r)] or "" for r in demoted}))
+        if not self.protecting_groups:
+            # the reaction is not built at all: for an inventory it adds a
+            # process whose input is the product itself under another name
+            self.__count.derivatives += len(demoted)
+            log.info(
+                "Dropping %d of %d reaction(s) for SMILES=%s, as they take "
+                "a derivative of the product apart instead of building it: "
+                "%s; pass protecting_groups=True to build them",
+                len(demoted),
+                len(candidates),
+                smiles_code,
+                reasons,
+            )
+            candidates = [r for r in candidates if not derivatives[id(r)]]
+            if not candidates:
+                log.warning(
+                    "Every reaction for SMILES=%s takes a derivative of it "
+                    "apart, so no process is generated and the flow is "
+                    "linked as an input without a provider; pass "
+                    "protecting_groups=True to build these reactions",
+                    smiles_code,
+                )
+                return []
+            candidates.sort(key=lambda r: -r.score * r.feasibility)
+            return self.__select_variants(candidates, smiles_code)
+
+        log.info(
+            "Ranking %d reaction(s) for SMILES=%s last, as they take a "
+            "derivative of the product apart instead of building it: %s",
+            len(demoted),
+            smiles_code,
+            reasons,
+        )
+        demoted_ids = {id(r) for r in demoted}
+        candidates.sort(
+            key=lambda r: (id(r) in demoted_ids, -r.score * r.feasibility)
+        )
+        selected = self.__select_variants(candidates, smiles_code, demoted_ids)
+        for r in selected:
+            reason = derivatives[id(r)]
+            if reason:
+                key = smiles.reaction_smiles(r.smiles, smiles_code)
+                self.__derivatives[key] = reason
+        return selected
 
     def __telescope(
         self,
@@ -1169,6 +1307,22 @@ class ProcessBuilder:
             )
         return None
 
+    def __select_variants(
+        self,
+        candidates: list[tool.Reaction],
+        smiles_code: str,
+        demoted: set[int] | None = None,
+    ) -> list[tool.Reaction]:
+        """Selects the variants of a product from the sorted candidates.
+
+        The reactions that were ranked last, because they take a derivative
+        of the product apart, stay last after the selection.
+        """
+        selected = candidates[0 : self.max_variants]
+        ids = demoted or set()
+        selected.sort(key=lambda r: (id(r) in ids, -r.score * r.feasibility))
+        return selected
+
     def __init_process(
         self,
         ref_flow: o.Flow,
@@ -1178,12 +1332,17 @@ class ProcessBuilder:
         category: str | None,
         level: int,
         steps: int = 1,
+        derivative: str | None = None,
     ) -> o.Process:
         score = reaction.score * reaction.feasibility
         name = (
             f"production of {ref_flow.name} | variant {variant} "
             f"| c = {score:.4f}"
         )
+        if derivative:
+            # it is in the name and not only in a property, as this is not
+            # a synthesis of the product but a step of one
+            name += " | protecting group"
         process = o.new_process(name)
         process.category = category
         if level > 0 and process.category:
@@ -1207,6 +1366,18 @@ class ProcessBuilder:
             process.other_properties["Retrosynthesis-Steps"] = steps
             process.description += (
                 f" steps={steps} (identical steps merged into this process)"
+            )
+        if derivative:
+            self.__count.derivatives += 1
+            process.other_properties["Retrosynthesis-Protecting-Group"] = (
+                derivative
+            )
+            process.description += (
+                "\n\nThis reaction takes a derivative of the product apart "
+                f"rather than building it: {derivative}. It is a step of a "
+                "synthesis and not a synthesis, so its input is the product "
+                "itself under another name. It was generated because "
+                "protecting_groups is switched on."
             )
         self.__add_reaction_source(process, product_smiles, reaction, category)
         self.__add_gen_input(process)
