@@ -6,6 +6,12 @@ import olca_ipc as ipc
 import retrolca as retro
 
 
+# The category this run writes to. With it, the builder does not link
+# what a run of another retrosynthesis model generated, so that the
+# results of two models stay comparable.
+CATEGORY = "Retrosynthesis/aizynth/Inbox"
+
+
 def main():
     logging.basicConfig(level=logging.INFO)
     config = Path(__file__).parent.parent / "models/config.yml"
@@ -20,11 +26,12 @@ def main():
         max_variants=2,
         gen_process="83083965-4104-4c87-88af-bc200b6a520c",
         bal_process="4ad86534-aba4-3106-ac12-81e322834704",
+        own_category=CATEGORY,
     )
     builder.build(
         "CCCCN1CCCC1=O",
         "1-butylpyrrolidin-2-one",
-        category="Retrosynthesis/Inbox",
+        category=CATEGORY,
     )
 
 

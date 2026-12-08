@@ -123,6 +123,8 @@ class ProcessBuilder:
         yield_per_process: bool = False,
         emission_share: float = 0.05,
         waste_process: str | None = None,
+        own_category: str | None = None,
+        generated_root: str | None = None,
         dq_entry: str | None = "(5;5;5;5;5)",
         dq_system: str | None = None,
     ):
@@ -276,6 +278,22 @@ class ProcessBuilder:
                 An optional ID of a waste treatment process for the waste part
                 of the yield excess. If not given, the balancing process is
                 used when it is a waste treatment process.
+            own_category:
+                The category under which this run writes its processes,
+                e.g. `Retrosynthesis/reaxys`. When it is given, a process
+                that another run generated is not linked as a provider:
+                several runs of the same database, one per retrosynthesis
+                model, would otherwise reach into each other, so that a
+                chain of one model ends in the processes of another and
+                stops there. The background of the database is linked as
+                always. It has to be the category that is passed to
+                `build`, or a category above it.
+            generated_root:
+                The category under which the generated processes of every
+                run live, `Retrosynthesis` for the example above. Taken
+                from the first segment of `own_category` when not given.
+                Only providers below it are excluded; everything else is
+                background.
             dq_entry:
                 The data quality entry of the direct emissions, by default
                 `(5;5;5;5;5)`, the lowest score of every indicator of a
@@ -302,7 +320,13 @@ class ProcessBuilder:
         log.info("Build provider and flow index")
         all_flows = ctx.client.get_all(o.Flow)
         self.__count = _Counters()
-        self.providers = oipc.ProviderIndex.of(ctx, all_flows)
+        self.own_category = own_category
+        self.generated_root = generated_root or (
+            own_category.split("/")[0] if own_category else None
+        )
+        self.providers = oipc.ProviderIndex.of(
+            ctx, all_flows, accept=self.__accepts_provider
+        )
         self.flows = oipc.FlowIndex.of(ctx, all_flows)
         self.tool = tool
         self.__expansions: dict[str, Any] = {}
@@ -372,6 +396,20 @@ class ProcessBuilder:
                 dq_entry=dq_entry,
                 dq_system=dq_system,
             )
+
+    def __accepts_provider(self, p: o.TechFlow) -> bool:
+        """Is this provider one that this run may link?
+
+        Everything outside the categories of the generated runs is the
+        background of the database and is always linked. Below them, only
+        what this run generated itself is linked, so that the runs of
+        several models stay apart.
+        """
+        if not self.generated_root or not p.provider:
+            return True
+        if not oipc.under(p.provider.category, self.generated_root):
+            return True
+        return oipc.under(p.provider.category, self.own_category)
 
     def expand_process(self, process_id: str, category: str | None):
         process = self.ctx.client.get(o.Process, process_id)

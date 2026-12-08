@@ -1,6 +1,7 @@
 import logging as log
 import re
 from dataclasses import dataclass
+from collections.abc import Callable
 from typing import Protocol, cast, override
 
 import olca_ipc as ipc
@@ -336,6 +337,21 @@ def _dq_systems_of(
     return [s for s in client.get_all(o.DQSystem) if s.name == key]
 
 
+def under(path: str | None, prefix: str | None) -> bool:
+    """Is the path the given category path, or below it?
+
+    A prefix match alone is not enough: `Retrosynthesis/Acids` is not the
+    category `Retrosynthesis/Acids and bases` nor above it.
+    """
+    if not prefix:
+        return False
+    if not path:
+        return False
+    p = path.strip("/").lower()
+    q = prefix.strip("/").lower()
+    return p == q or p.startswith(q + "/")
+
+
 def normalize_cas(cas: str | None) -> str | None:
     """Normalizes a CAS registry number, e.g. `000811-97-2` to `811-97-2`.
 
@@ -515,9 +531,20 @@ class ProviderIndex:
 
     @classmethod
     def of(
-        cls, ctx: IpcContext, flows: list[o.Flow] | None = None
+        cls,
+        ctx: IpcContext,
+        flows: list[o.Flow] | None = None,
+        accept: Callable[[o.TechFlow], bool] | None = None,
     ) -> "ProviderIndex":
+        """Indexes the providers of the chemicals of the database.
+
+        With `accept`, a provider can be excluded from the index, e.g. a
+        process that another run has generated. A chemical whose providers
+        are all excluded is not in the index, so the builder generates a
+        process for it instead of linking one.
+        """
         data = {}
+        ignored = 0
         provider_idx = cls.__index_providers(ctx.client)
         if flows is None:
             flows = ctx.client.get_all(o.Flow)
@@ -531,9 +558,19 @@ class ProviderIndex:
             providers = provider_idx.get(unwrap(flow.id))
             if not providers:
                 continue
+            if accept:
+                kept = [p for p in providers if accept(p)]
+                ignored += len(providers) - len(kept)
+                providers = kept
+                if not providers:
+                    continue
             provider = ctx.provider_selector.select(providers)
             if provider:
                 data[smiles_code] = provider
+        if ignored:
+            log.info(
+                "Ignored %d provider(s) of other generated runs", ignored
+            )
         return cls(data)
 
     @staticmethod

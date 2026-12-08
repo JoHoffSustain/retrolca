@@ -16,7 +16,8 @@ MODEL = retro.AskcosModel.REAXYS
 BIOSYNTHESIS = False
 
 # The category this run writes to. It carries the model, so that the
-# results of two models can be compared in openLCA.
+# results of two models can be compared in openLCA, and the builder does
+# not link what a run of another model generated.
 CATEGORY = f"ASKCOS/{MODEL}/Inbox"
 
 
@@ -39,6 +40,7 @@ def main():
             tool,
             max_variants=2,
             max_levels=2,
+            own_category=CATEGORY,
         )
         builder.build(
             "CC(=O)Nc1ccc(O)cc1",

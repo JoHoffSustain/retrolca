@@ -658,6 +658,21 @@ and `Retrosynthesis-Policy`.
 - `waste_process` (optional, default is `None`) - The ID of a waste treatment
   process for the waste part of the excess. If not given, the balancing
   process is used when it is a waste treatment process.
+- `own_category` (optional, default is `None`) - The category under which
+  this run writes its processes, e.g. `Retrosynthesis/reaxys`. When it is
+  given, a process that another run generated is not linked as a provider.
+  Several runs over the same database, one per retrosynthesis model, would
+  otherwise reach into each other: the chain of one model would end in a
+  process of another and stop there, and the two results would no longer be
+  comparable. The background of the database is linked as always, and so is
+  what this run generated itself, including in an earlier run into the same
+  category. It has to be the category that is passed to `build`, or one
+  above it.
+- `generated_root` (optional, default is `None`) - The category under which
+  the generated processes of every run live, `Retrosynthesis` for the
+  example above. Taken from the first segment of `own_category` when not
+  given. Only providers below it are excluded; everything else counts as
+  background.
 - `dq_entry` (optional, default is `"(5;5;5;5;5)"`) - The data quality entry
   of the direct emissions. The default is the lowest score of every
   indicator of a five-indicator system, as these emissions are calculated
