@@ -907,6 +907,68 @@ purchases, i.e. the amount of every purchased background input per
 functional unit times its price. If the two differ, a link or a price sits
 in the wrong place.
 
+### Comparing retrosynthesis backends
+
+The reactions a backend proposes come back in its own order, and that
+order is worth keeping: it is what a user of the backend sees, and it is
+the only thing that can be held next to another backend. The absolute
+scores of two template sets are not comparable with each other, as a model
+that returns scores orders of magnitude smaller than another is not
+therefore less sure of its answer. So compare the position in the answer
+between models, compare scores only within one model, and treat
+`score * feasibility` as what it is, a way to order the answers of one run.
+
+The builder orders the reactions by `score * feasibility` and keeps the
+best `max_variants` of them, so `variant 1` of a generated chain is not
+necessarily the reaction the backend proposed first. Ask the tool for the
+whole answer with `tool.expand(code)` when the order of the answer itself
+matters; with a `CachingRetroTool` that costs no further request after a
+build.
+
+The two scores also measure different things, which is why both are kept. The
+score says how confident the model is in the template, the feasibility how
+plausible the reaction is to the filter. A reaction can score high on one and
+low on the other, and the product of the two hides that.
+
+To run the same chemical through several backends, build it once per
+backend into a category of its own, with one builder per backend, and give
+each builder that category as its `own_category`, so that nothing one
+backend generated is linked into the processes of another:
+
+```python
+for model in [r.AskcosModel.REAXYS, r.AskcosModel.PISTACHIO]:
+    category = f"Retrosynthesis/{model}/{name}"
+    with r.AskcosClient(login, model=model, options=options) as tool:
+        builder = r.ProcessBuilder(
+            ctx,
+            tool,
+            max_levels=2,
+            max_variants=2,
+            own_category=category,
+        )
+        builder.build(code, name, category=category)
+```
+
+AiZynthFinder joins the comparison the same way, with `ZynthTool` in place
+of the client and a category of its own.
+
+A bio-based chemical is a case of its own. The reactions of a fermentation
+or of an enzymatic step are in the biocatalysis template set of a model and
+not in its general one, so sorbitol from glucose is found by
+`reaxys_biocatalysis` and not by `reaxys`. Pass `biosynthesis=True` to the
+client, which asks that set and says so in the log; a model without a
+biocatalysis counterpart is asked as it is:
+
+```python
+tool = r.AskcosClient(login, model=model, biosynthesis=True)
+```
+
+Keep the options identical between the runs, so that only the model
+differs, and note that `max_variants` decides how many reactions become
+processes and not how many were proposed: a route the backend proposed in
+third place is not in the database with `max_variants=2`, although the
+backend did find it.
+
 ### Expanding existing processes
 
 As described in the details above, the `max_levels` controls the depth of the
