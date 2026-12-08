@@ -148,7 +148,9 @@ class ProcessBuilder:
                 another name. A reactant counts as a derivative when it
                 contains the whole product, or when it differs from the
                 product only by a group of at most `max_swapped_carbons`
-                carbons and has no more polar hydrogen than the product.
+                carbons, has no more polar hydrogen than the product, and
+                the reaction loses carbon, as a group is only exchanged
+                when the old one leaves.
                 If true, those reactions are built, ranked behind the
                 others, and marked: the name of the process ends in
                 `| protecting group`, and it carries the reason as the
@@ -650,10 +652,21 @@ class ProcessBuilder:
         atoms = smiles.heavy_atoms(product)
         if not atoms:
             return None
+        # exchanging a group for another one means that the old group
+        # leaves the reaction, as the methanol of a transesterification
+        # does. When no carbon leaves, every carbon of the reactants is in
+        # the product, so a reactant that is smaller by a few carbons is a
+        # building block of the product and not another form of it: the
+        # methylation of a ring is such a reaction.
+        whole = collections.Counter(
+            smiles.canonicalize(si) for si in reaction.smiles
+        )
+        balance = self.__element_gap(whole, product)
+        swaps = balance is not None and balance.get("C", 0) > 0
         for code in (smiles.canonicalize(si) for si in reaction.smiles):
             if smiles.contains(code, product):
                 return f"{code} contains the whole product"
-            if smiles.heavy_atoms(code) < 0.6 * atoms:
+            if not swaps or smiles.heavy_atoms(code) < 0.6 * atoms:
                 continue
             # a reactant with more hydrogen on its nitrogen, oxygen or
             # sulfur is the freer form of the product, an acid next to its

@@ -452,7 +452,10 @@ and `Retrosynthesis-Policy`.
   ester. A reactant that carries more hydrogen on its nitrogen, oxygen or
   sulfur than the product is the freer form of it, an acid next to its
   ester, and is not one of these, as that reaction builds the group
-  instead of exchanging it.
+  instead of exchanging it. A group is only exchanged when the old one
+  leaves the reaction, so a reaction in which no carbon leaves is a
+  reaction that builds the product: the carbons of its reactants all end
+  up in it, as in the methylation of a ring.
 
   With `protecting_groups=True`, for work on pharmaceutical chemistry
   where these steps are the subject, the reactions are built, ranked
