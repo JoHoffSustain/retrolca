@@ -1,0 +1,5 @@
+{
+  "endpoint": "https://your-askcos-instance/api",
+  "user": "your-user",
+  "password": "your-password"
+}

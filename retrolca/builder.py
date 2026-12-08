@@ -81,6 +81,9 @@ class _Counters:
     derivatives: int = 0
     """The derivative-taking reactions that were dropped, or built."""
 
+    detours: int = 0
+    """The reactions that were dropped as they lead back into the path."""
+
     merged: int = 0
     """The processes that merged more than one identical step."""
 
@@ -420,6 +423,7 @@ class ProcessBuilder:
         category: str | None = None,
         level=0,
         expanded_reactions: frozenset[str] = frozenset(),
+        expanded_products: frozenset[str] = frozenset(),
     ) -> list[o.Process]:
         """Build process variants for a product SMILES code.
 
@@ -445,6 +449,12 @@ class ProcessBuilder:
                 the generated process graph. This is managed internally
                 during recursive expansion and usually stays at the default
                 value.
+            expanded_products:
+                The SMILES codes of the products that are already on the
+                current path to this product. Reactions that use one of them
+                as a reactant are not expanded, as the product would then be
+                a precursor of itself, e.g. when a protecting group is added
+                and removed again. This is managed internally during
                 recursive expansion and usually stays at the default value.
         """
         smiles_code = smiles.canonicalize(smiles_code)
@@ -457,8 +467,9 @@ class ProcessBuilder:
         mm_prod = self.ctx.molar_mass_of(ref_flow)
         if not mm_prod:
             return []
+        next_products = expanded_products | {smiles_code}
         reactions = self.__get_reactions(
-            smiles_code, expanded_reactions
+            smiles_code, expanded_reactions, next_products
         )
         if len(reactions) == 0:
             return []
@@ -471,7 +482,7 @@ class ProcessBuilder:
                 smiles.reaction_smiles(reaction.smiles, smiles_code), None
             )
             reaction, steps, merged_keys = self.__telescope(
-                reaction, smiles_code
+                reaction, smiles_code, next_products
             )
             if steps > 1:
                 self.__count.merged += 1
@@ -498,7 +509,7 @@ class ProcessBuilder:
             )
             for smiles_i, factor in counts.items():
                 provider = self.__resolve_provider(
-                    smiles_i, category, level + 1, next_expanded
+                    smiles_i, category, level + 1, next_expanded, next_products
                 )
                 if not provider:
                     log.warning(
@@ -608,6 +619,11 @@ class ProcessBuilder:
             "Protecting group: %d reaction(s) %s",
             c.derivatives,
             "built and marked" if self.protecting_groups else "dropped",
+        )
+        log.info(
+            "Detours:          %d reaction(s) dropped that lead back into "
+            "the path",
+            c.detours,
         )
         log.info(
             "Merged steps:     %d process(es) cover %d identical step(s)",
@@ -942,6 +958,7 @@ class ProcessBuilder:
         self,
         smiles_code: str,
         expanded_reactions: frozenset[str],
+        expanded_products: frozenset[str],
     ) -> list[tool.Reaction]:
         reactions, err = self.__expand(smiles_code)
         if err:
@@ -983,6 +1000,9 @@ class ProcessBuilder:
             )
             return []
 
+        candidates = self.__drop_detours(
+            candidates, smiles_code, expanded_products
+        )
         candidates = self.__drop_ring_closures(candidates, smiles_code)
         derivatives = {
             id(r): self.__derivative_of(r, smiles_code) for r in candidates
@@ -1041,6 +1061,7 @@ class ProcessBuilder:
         self,
         reaction: tool.Reaction,
         smiles_code: str,
+        expanded_products: frozenset[str],
     ) -> tuple[tool.Reaction, int, list[str]]:
         """Merges consecutive reactions that apply the same template.
 
@@ -1071,6 +1092,14 @@ class ProcessBuilder:
             if not step:
                 break
             index, code, sub = step
+            if any(
+                smiles.canonicalize(si) in expanded_products
+                for si in sub.smiles
+            ):
+                reasons = [
+                    f"the step of {code} uses a product of the current path"
+                ]
+                break
             keys.append(smiles.reaction_smiles(sub.smiles, code))
             reactants = (
                 reactants[:index] + list(sub.smiles) + reactants[index + 1 :]
@@ -1349,6 +1378,53 @@ class ProcessBuilder:
             )
         return None
 
+    def __drop_detours(
+        self,
+        candidates: list[tool.Reaction],
+        smiles_code: str,
+        expanded_products: frozenset[str],
+    ) -> list[tool.Reaction]:
+        """Drops reactions that use a product of the current path.
+
+        Such a reaction would make a product a precursor of itself, e.g. when
+        a protecting group is added and removed again. The product is then
+        built twice and its demand is counted twice, although nothing is
+        synthesized in between. If all reactions of a product are dropped,
+        the product flow is linked as an input without a provider, as when no
+        reaction was found.
+        """
+        kept: list[tool.Reaction] = []
+        dropped: set[str] = set()
+        for reaction in candidates:
+            used = {
+                code
+                for code in (
+                    smiles.canonicalize(si) for si in reaction.smiles
+                )
+                if code in expanded_products
+            }
+            if used:
+                dropped.update(used)
+            else:
+                kept.append(reaction)
+        if not dropped:
+            return candidates
+        self.__count.detours += len(candidates) - len(kept)
+        log.info(
+            "Ignoring %d reaction(s) for SMILES=%s that use a product of "
+            "the current path as a reactant: %s",
+            len(candidates) - len(kept),
+            smiles_code,
+            ", ".join(sorted(dropped)),
+        )
+        if not kept:
+            log.info(
+                "All reactions for SMILES=%s would make it a precursor of "
+                "itself; no process is generated",
+                smiles_code,
+            )
+        return kept
+
     def __drop_ring_closures(
         self, candidates: list[tool.Reaction], smiles_code: str
     ) -> list[tool.Reaction]:
@@ -1505,6 +1581,7 @@ class ProcessBuilder:
         category: str | None,
         level: int,
         expanded_reactions: frozenset[str] = frozenset(),
+        expanded_products: frozenset[str] = frozenset(),
     ) -> o.TechFlow | None:
         if p := self.providers.get(smiles_code):
             return p
@@ -1514,6 +1591,7 @@ class ProcessBuilder:
                 category=category,
                 level=level,
                 expanded_reactions=expanded_reactions,
+                expanded_products=expanded_products,
             )
             if len(processes) > 0:
                 return self.providers.put(smiles_code, processes[0])

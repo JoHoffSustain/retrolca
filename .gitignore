@@ -10,7 +10,8 @@ wheels/
 .venv
 
 # other
-auth/
+auth/*
+!auth/*.example.json
 out/
 .idea/
 .vscode/

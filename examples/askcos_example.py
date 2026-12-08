@@ -17,7 +17,11 @@ def main():
     ctx, err = retro.IpcContext.of(ipc.Client())
     assert ctx, err
 
-    with retro.AskcosClient(login) as tool:
+    # the template set that ASKCOS should ask; without it the client
+    # cannot say which model produced a result
+    model = retro.AskcosModel.REAXYS
+
+    with retro.AskcosClient(login, model=model) as tool:
         builder = retro.ProcessBuilder(
             ctx,
             tool,
@@ -25,9 +29,9 @@ def main():
             max_levels=2,
         )
         builder.build(
-            "CCOP(=O)(OCC)OCC",
-            name="triethyl phosphate",
-            category="ASKCOS/Inbox",
+            "CC(=O)Nc1ccc(O)cc1",
+            name="paracetamol",
+            category=f"ASKCOS/{model}/Inbox",
         )
 
 

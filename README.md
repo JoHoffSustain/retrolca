@@ -302,15 +302,18 @@ the following format:
 ```
 
 You can also use the public ASKCOS instance and enter
-`https://askcos.mit.edu/api` as the API endpoint. You can put that file for
-example under `auth/askcos_login.json`, then load it and connect to ASKCOS like
-this
+`https://askcos.mit.edu/api` as the API endpoint.
+[auth/remote-askcos.example.json](auth/remote-askcos.example.json) is a
+template of that file; copy it to `auth/remote-askcos.json` and fill it in,
+which is also the path the examples read. Everything in `auth` other than
+the templates is ignored by git, so the credentials are not committed.
+Load the file and connect to ASKCOS like this
 
 ```python
 
 import retrolca as r
 
-login = r.AskcosLogin.from_file("auth/askcos_login.json")
+login = r.AskcosLogin.from_file("auth/remote-askcos.json")
 client = r.AskcosClient(login)
 
 # close the client when you are done
@@ -354,6 +357,18 @@ client = r.AskcosClient(login, options=
     },
 )
 ```
+
+Pass the model explicitly whenever the model matters. Without it the client
+uses Pistachio and only writes a warning, while the ASKCOS API itself falls
+back to Reaxys for options that name no model, so neither fallback is a safe
+default to rely on. A model given as an argument is written into every entry
+of `retro_backend_options`, so it also overrides a model named in the options.
+
+The options are part of the ID of the client and therefore of the cache key.
+Changing a threshold, a template limit or the fast filter changes the answer,
+and a cache that only knew the model would serve the answer of the previous
+settings. The options are not modified by the client; the model is injected
+into a copy of them when the request is built.
 
 See the official ASKCOS API documentation for the full configuration options:
 
@@ -723,15 +738,23 @@ gets its speed. Use one builder for a chain, or for several chains of the
 same kind, and a `CachingRetroTool` (see above) to keep the results across
 runs.
 
-When the same chemical appears again on the current build path, i.e. when the
-reactions contain a cycle (for example A needs B, B needs C, and C needs A
-again), the builder does not generate another process for that chemical. It
-stores the process that is currently generated as a stub first, so that the
-recurring input can be linked back to it, and completes it afterwards. Within
-the generated chain the builder links the processes it has already generated for
-chemicals that appear again, and the `expand_process` method (see below) links
-an existing provider for an unlinked input when one is available instead of
-generating a duplicate process.
+The builder keeps track of the current build path so that a chemical cannot
+become a precursor of itself:
+
+- A reaction that was already expanded on the path is not expanded again. This
+  cuts reaction cycles (for example A needs B, B needs C, and C needs A again),
+  which would otherwise produce a system of equations without a solution.
+- A reaction that uses a product of the path as a reactant is not expanded
+  either. Otherwise a product would be built twice with nothing synthesized in
+  between, e.g. when a protecting group is added and removed again, and its
+  demand would be counted twice.
+
+If all reactions of a chemical are cut this way, its product flow is linked as
+an input without a provider, as when the retrosynthesis tool returned no
+reaction. Within the generated chain the builder links the processes it has
+already generated for chemicals that appear again, and the `expand_process`
+method (see below) links an existing provider for an unlinked input when one is
+available instead of generating a duplicate process.
 
 </details>
 
@@ -747,6 +770,7 @@ INFO retrolca.builder: Processes:        34 created, 27 close by mass, 7 do not
 INFO retrolca.builder: Product flows:    19 created from a SMILES code
 INFO retrolca.builder: Unlinked inputs:  5 (maximum level reached, or the tool returned no reaction)
 INFO retrolca.builder: Protecting group: 18 reaction(s) dropped
+INFO retrolca.builder: Detours:          4 reaction(s) dropped that lead back into the path
 INFO retrolca.builder: Merged steps:     4 process(es) cover 11 identical step(s)
 INFO retrolca.builder: Missing reagents: 7 process(es), for ClH, H2
 INFO retrolca.builder: Generic process:  absent
@@ -755,9 +779,9 @@ INFO retrolca.builder: Waste treatment:  the balancing process
 INFO retrolca.losses:  Direct emissions: 12 substance(s) matched an elementary flow, 2 were not present and were created (run total)
 ```
 
-The lines of the processes, the flows, the unlinked inputs, the
-protecting-group reactions, the merged steps and the missing reagents are
-those of this target. The three linked processes are those of the builder
+The lines of the processes, the flows, the unlinked inputs, the dropped
+reactions, the merged steps and the missing reagents are those of this
+target. The three linked processes are those of the builder
 and are reported on every target, as a `gen_process` or a `bal_process`
 that was not given is easy to miss while the build looks perfectly healthy
 otherwise. The elementary flows of the direct emissions are counted over

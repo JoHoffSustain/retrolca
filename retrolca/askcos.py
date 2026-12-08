@@ -1,4 +1,5 @@
 import copy
+import hashlib
 import json
 import logging
 import time
@@ -22,6 +23,24 @@ class AskcosModel:
     REAXYS_BIOCATALYSIS = "reaxys_biocatalysis"
     USPTO_HIGHER_LEVEL = "uspto_higher_level"
 
+    @staticmethod
+    def bio_based(model: str) -> str:
+        """The biocatalysis template set that belongs to a model.
+
+        A bio-based chemical is made by fermentation or with enzymes, and
+        the reactions of such a route are in the biocatalysis template set
+        of a model rather than in its general one: sorbitol from glucose is
+        a hydrogenation of a sugar, not a reaction of the patent corpus.
+        Returns the model itself when it has no biocatalysis counterpart,
+        so that it can be used for any model.
+        """
+        return _BIO_MODELS.get(model, model)
+
+
+_BIO_MODELS = {
+    AskcosModel.REAXYS: AskcosModel.REAXYS_BIOCATALYSIS,
+}
+
 
 @dataclass
 class AskcosLogin:
@@ -39,9 +58,11 @@ class AskcosLogin:
 def _model_name_of(options: dict[str, Any]) -> str:
     """Returns the retro model name from the given ASKCOS options.
 
-    It returns 'reaxys' if no other model name was found, because
-    this is the default model that is used in this case according
-    to the ASKCOS API documentation.
+    It returns 'reaxys' if no other model name was found, as this is the
+    model that the ASKCOS API itself falls back to for options that name
+    none. Note that this is not the fallback of `AskcosClient`, which uses
+    Pistachio when no model is given; pass the model explicitly, so that
+    neither fallback applies.
     """
     retro = options.get("retro_backend_options")
     if isinstance(retro, dict):
@@ -58,6 +79,19 @@ def _model_name_of(options: dict[str, Any]) -> str:
     return "reaxys"
 
 
+def _digest_of(options: dict[str, Any], model: str | None) -> str:
+    """A short fingerprint of the request options.
+
+    It goes into the ID of the client, so that results cached under other
+    options are not served for these.
+    """
+    obj = copy.deepcopy(options)
+    if model:
+        _set_model_in_options(obj, model)
+    raw = json.dumps(obj, sort_keys=True, default=str).encode("utf-8")
+    return hashlib.blake2b(raw, digest_size=4).hexdigest()
+
+
 def _set_model_in_options(options: dict[str, Any], model: str) -> None:
     """Writes retro_model_name into the retro_backend_options of options."""
     retro = options.get("retro_backend_options")
@@ -66,11 +100,13 @@ def _set_model_in_options(options: dict[str, Any], model: str) -> None:
         return
 
     if isinstance(retro, list):
+        written = False
         for entry in retro:
             if isinstance(entry, dict):
                 entry["retro_model_name"] = model
-                return
-        retro.append({"retro_model_name": model})
+                written = True
+        if not written:
+            retro.append({"retro_model_name": model})
         return
 
     options["retro_backend_options"] = [{"retro_model_name": model}]
@@ -161,6 +197,12 @@ class AskcosClient(RetroTool):
         # we include the model name into the ID because the ID
         # is used as cache-key for example and different models
         # give of course different results.
+        if model is None:
+            log.warning(
+                "No ASKCOS model given; '%s' is used. The model decides the "
+                "result, so pass it explicitly, e.g. model=AskcosModel.REAXYS",
+                AskcosModel.PISTACHIO,
+            )
         if options is None:
             self.model = model if model else AskcosModel.PISTACHIO
             self.id = f"askcos-{self.model}"
@@ -172,7 +214,14 @@ class AskcosClient(RetroTool):
             # that model so that cached results stay consistent.
             self.model = model
             self.options = options
-            self.id = f"askcos-{model or _model_name_of(options)}"
+            # the options are part of the ID, as they are part of the
+            # result: a threshold or a template limit changes what comes
+            # back, and a cache that only keys on the model would serve
+            # the answer of the previous settings
+            self.id = (
+                f"askcos-{model or _model_name_of(options)}"
+                f"-{_digest_of(options, model)}"
+            )
 
         log.info("Requesting API token")
         resp = self.session.post(
