@@ -15,6 +15,11 @@ MODEL = retro.AskcosModel.REAXYS
 # route are in that set and not in the general one.
 BIOSYNTHESIS = False
 
+# Price the inputs that the generated processes buy from the background,
+# for a screening life cycle costing. The price is read from the flow, so
+# the background flows have to document one.
+COSTS = False
+
 # The category this run writes to. It carries the model, so that the
 # results of two models can be compared in openLCA, and the builder does
 # not link what a run of another model generated.
@@ -40,6 +45,7 @@ def main():
             tool,
             max_variants=2,
             max_levels=2,
+            costs=COSTS,
             own_category=CATEGORY,
         )
         builder.build(

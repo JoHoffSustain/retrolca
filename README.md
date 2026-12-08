@@ -658,6 +658,25 @@ and `Retrosynthesis-Policy`.
 - `waste_process` (optional, default is `None`) - The ID of a waste treatment
   process for the waste part of the excess. If not given, the balancing
   process is used when it is a waste treatment process.
+- `costs` (optional, default is `False`) - Writes the costs of the inputs
+  while the processes are built, for a screening LCC. Every input that the
+  process buys from the background gets the amount times the price of its
+  flow, with the currency of the prices, as openLCA reads a cost only when
+  the exchange has a currency. An input that another generated process
+  makes gets none, and no output gets a revenue, so the total net costs of
+  a product system are the purchase bill per kg of product and nothing is
+  counted twice. The price is read from the flow, from an additional
+  property `Price` or from its description, so both `price: 0.74 EUR2005`
+  and `Price: 1.25 EUR/kg` are understood. The cost follows the amount: an
+  input with an amount formula gets a cost formula of the same shape, so
+  changing `retro_yield` in openLCA moves the costs with the amounts. A
+  flow without a price gets no cost rather than a guessed one, and the
+  report of a build names the bought flows that have none, which is where
+  the costing underestimates.
+  This covers the foreground only: clearing the cost information of the
+  background database stays the job of
+  [examples/set_costs.jy](examples/set_costs.jy), which is also what to use
+  for a database whose processes were generated earlier.
 - `own_category` (optional, default is `None`) - The category under which
   this run writes its processes, e.g. `Retrosynthesis/reaxys`. When it is
   given, a process that another run generated is not linked as a provider.
@@ -805,16 +824,18 @@ INFO retrolca.builder: Generic process:  absent
 INFO retrolca.builder: Balancing:        treatment of spent solvent mixture, hazardous waste incineration
 INFO retrolca.builder: Waste treatment:  the balancing process
 INFO retrolca.losses:  Direct emissions: 12 substance(s) matched an elementary flow, 2 were not present and were created (run total)
+INFO retrolca.builder: Costs:            128 input(s) priced, 7 bought flow(s) without a price (run total)
 ```
 
 The lines of the processes, the flows, the unlinked inputs, the dropped
 reactions, the merged steps and the missing reagents are those of this
-target. The three linked processes are those of the builder
-and are reported on every target, as a `gen_process` or a `bal_process`
-that was not given is easy to miss while the build looks perfectly healthy
-otherwise. The elementary flows of the direct emissions are counted over
-the whole run, because a flow that was created for one target is matched
-for the next one. The processes that do not close by
+target. The three linked processes are those of the builder and are
+reported on every target, as a `gen_process` or a `bal_process` that was
+not given is easy to miss while the build looks perfectly healthy
+otherwise. The elementary flows of the direct emissions and the priced
+inputs are counted over the whole run, because a flow that was created or
+bought for one target is matched or bought again for the next one; the
+costs appear only with `costs=True`. The processes that do not close by
 mass follow the report as warnings, the largest difference first.
 
 A build of five levels with five variants each generates processes by the

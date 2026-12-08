@@ -5,6 +5,10 @@ import olca_ipc as ipc
 
 import retrolca as retro
 
+# Price the inputs that the generated processes buy from the background,
+# for a screening life cycle costing. The price is read from the flow, so
+# the background flows have to document one.
+COSTS = False
 
 # The category this run writes to. With it, the builder does not link
 # what a run of another retrosynthesis model generated, so that the
@@ -26,6 +30,7 @@ def main():
         max_variants=2,
         gen_process="83083965-4104-4c87-88af-bc200b6a520c",
         bal_process="4ad86534-aba4-3106-ac12-81e322834704",
+        costs=COSTS,
         own_category=CATEGORY,
     )
     builder.build(

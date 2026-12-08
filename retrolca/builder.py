@@ -123,6 +123,7 @@ class ProcessBuilder:
         yield_per_process: bool = False,
         emission_share: float = 0.05,
         waste_process: str | None = None,
+        costs: bool = False,
         own_category: str | None = None,
         generated_root: str | None = None,
         dq_entry: str | None = "(5;5;5;5;5)",
@@ -278,6 +279,21 @@ class ProcessBuilder:
                 An optional ID of a waste treatment process for the waste part
                 of the yield excess. If not given, the balancing process is
                 used when it is a waste treatment process.
+            costs:
+                If true, every input that the generated process buys from
+                the background gets a cost: the amount times the price of
+                its flow, with the currency of the prices set, as openLCA
+                reads a cost only when the exchange has one. An input that
+                another generated process makes gets none, and no output
+                gets a revenue, so the total net costs of a product system
+                are the purchase bill per kg of product and nothing is
+                counted twice. The price is read from the flow, from an
+                additional property or from its description. The cost
+                follows the amount: an input with an amount formula gets a
+                cost formula of the same shape, so the yield moves both.
+                A flow without a price gets no cost rather than a guessed
+                one, and the flows that were bought without one are listed
+                at the end of a build.
             own_category:
                 The category under which this run writes its processes,
                 e.g. `Retrosynthesis/reaxys`. When it is given, a process
@@ -320,6 +336,10 @@ class ProcessBuilder:
         log.info("Build provider and flow index")
         all_flows = ctx.client.get_all(o.Flow)
         self.__count = _Counters()
+        self.costs = costs
+        self.currency = oipc.currency_of(ctx.client) if costs else None
+        self.__priced = 0
+        self.__unpriced: dict[str, int] = {}
         self.own_category = own_category
         self.generated_root = generated_root or (
             own_category.split("/")[0] if own_category else None
@@ -395,6 +415,72 @@ class ProcessBuilder:
                 yield_per_process=yield_per_process,
                 dq_entry=dq_entry,
                 dq_system=dq_system,
+            )
+
+    def __add_costs(
+        self,
+        inp: o.Exchange,
+        smiles_code: str,
+        flow: o.Flow | o.Ref,
+        provider: o.TechFlow,
+    ) -> None:
+        """Prices an input that is bought from the background.
+
+        An input that another generated process makes is not priced: it is
+        made and not bought, and pricing it as well would count the same
+        purchase twice, once in the chain below it and once here.
+        """
+        if not self.costs or not self.currency:
+            return
+        if provider.provider and oipc.under(
+            provider.provider.category, self.generated_root
+        ):
+            return
+        # the price is documented on the flow of the database, and the
+        # exchange only carries a reference to it
+        full = self.flows.data.get(smiles_code)
+        if full is None and flow.id:
+            full = self.ctx.client.get(o.Flow, flow.id)
+        price = oipc.price_of(full) if full else None
+        if price is None:
+            name = flow.name or ""
+            self.__unpriced[name] = self.__unpriced.get(name, 0) + 1
+            return
+        inp.cost_value = (inp.amount or 0) * price
+        if inp.amount_formula:
+            inp.cost_formula = f"({inp.amount_formula}) * {price}"
+        inp.currency = self.currency
+        self.__priced += 1
+
+    def report_costs(self, details: bool = True) -> None:
+        """Logs what was priced and which bought flows have no price.
+
+        Part of the report of a build; the numbers are those of the whole
+        run, as a flow is bought by one target after the other. A bought
+        flow without a price contributes nothing, so it is where the
+        costing underestimates: without `details` those flows are counted
+        and not listed.
+        """
+        if not self.costs:
+            return
+        log.info(
+            "Costs:            %d input(s) priced, %d bought flow(s) "
+            "without a price (run total)",
+            self.__priced,
+            len(self.__unpriced),
+        )
+        if not self.__unpriced:
+            return
+        if not details:
+            log.warning(
+                "  %d bought flow(s) have no price and contribute nothing; "
+                "they are not listed here",
+                len(self.__unpriced),
+            )
+            return
+        for name, n in sorted(self.__unpriced.items(), key=lambda kv: -kv[1]):
+            log.warning(
+                "No price for '%s', bought in %d exchange(s)", name, n
             )
 
     def __accepts_provider(self, p: o.TechFlow) -> bool:
@@ -591,6 +677,8 @@ class ProcessBuilder:
                             stoich_amount=amount,
                         )
                     )
+                # after the yield, as what is bought is what goes in
+                self.__add_costs(inp, smiles_i, flow, provider)
 
             # the balancing flow covers the by-products of the reaction
             # (e.g. water of a condensation); it is calculated from the
@@ -691,6 +779,7 @@ class ProcessBuilder:
         details = c.processes <= REPORT_DETAILS
         if self.yield_model:
             self.yield_model.log_summary(details=details)
+        self.report_costs(details=details)
         if c.unbalanced:
             log.warning(
                 "%d process(es) do not close by mass; the difference is on "

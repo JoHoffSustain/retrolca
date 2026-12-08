@@ -337,6 +337,74 @@ def _dq_systems_of(
     return [s for s in client.get_all(o.DQSystem) if s.name == key]
 
 
+PRICE_PROPERTIES = ["Price", "price", "Costs", "costs"]
+"""The additional properties of a flow that are read as a price."""
+
+PRICE_PATTERN = re.compile(
+    r"price\s*[:=]?\s*([0-9]+(?:[.,][0-9]+)?)", re.IGNORECASE
+)
+"""How a price is written in the description of a flow.
+
+Both `price: 0.74 EUR2005` and `Price: 0.74 EUR/kg` are read. The price is
+per reference unit of the flow.
+"""
+
+_NUMBER_PATTERN = re.compile(r"^\s*([0-9]+(?:[.,][0-9]+)?)")
+
+CURRENCY_HINTS = ["eur2005", "eur"]
+"""How the currency of the prices is recognised, lower case, no spaces."""
+
+
+def price_of(flow: o.Flow) -> float | None:
+    """The price of a flow per its reference unit, if it documents one.
+
+    An additional property is read first, then the description, which is
+    where the price of a chemical usually stays after the costs of the
+    exchanges have been deleted.
+    """
+    props = flow.other_properties or {}
+    for key in PRICE_PROPERTIES:
+        raw = props.get(key)
+        if raw is None:
+            continue
+        # the value of such a property is the price, with or without the
+        # word, e.g. `1.25 EUR/kg`
+        value = _price_in(str(raw)) or _price_in(str(raw), keyword=False)
+        if value is not None:
+            return value
+    return _price_in(flow.description or "")
+
+
+def _price_in(text: str, keyword: bool = True) -> float | None:
+    pattern = PRICE_PATTERN if keyword else _NUMBER_PATTERN
+    match = pattern.search(text)
+    if not match:
+        return None
+    try:
+        value = float(match.group(1).replace(",", "."))
+    except ValueError:
+        return None
+    return value if value > 0 else None
+
+
+def currency_of(client: ipc.ProtoClient) -> o.Ref | None:
+    """The currency of the prices, by its code or its name."""
+    currencies = list(client.get_all(o.Currency))
+    for c in currencies:
+        for text in [c.code, c.name]:
+            if text and text.lower().replace(" ", "") in CURRENCY_HINTS:
+                return c.to_ref()
+    if currencies:
+        log.warning(
+            "No currency of the prices found; the costs are not written. "
+            "The database has: %s",
+            ", ".join(c.name or "?" for c in currencies),
+        )
+    else:
+        log.warning("The database has no currency; the costs are not written")
+    return None
+
+
 def under(path: str | None, prefix: str | None) -> bool:
     """Is the path the given category path, or below it?
 
