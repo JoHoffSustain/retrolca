@@ -12,7 +12,9 @@ import olca_ipc as ipc
 
 from retrolca import oipc, smiles
 
-ROOT = Path(__file__).parent.parent
+# Written outside the project folder, so that an export of a database is
+# not committed with the code.
+OUT_PATH = Path.home() / "retrolca_chemical_flows.csv"
 
 
 def main() -> None:
@@ -24,7 +26,7 @@ def main() -> None:
     assert ctx
 
     flow_idx = oipc.FlowIndex.of(ctx)
-    out_path = ROOT / "out/scitolub_chems.csv"
+    out_path = OUT_PATH
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     with out_path.open("w", encoding="utf-8", newline="") as f:

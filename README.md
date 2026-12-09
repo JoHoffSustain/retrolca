@@ -556,8 +556,9 @@ and `Retrosynthesis-Policy`.
   consecutive reactions that apply the same reaction template into one
   process. A substitution is often carried out several times at the same
   site, e.g. once at each of the equivalent positions of a symmetric
-  substrate, in one operation and without isolating the intermediates. The retrosynthesis tool returns these steps
-  one by one, so without merging every step becomes a process of its own,
+  substrate, in one operation and without isolating the intermediates. The
+  retrosynthesis tool returns these steps one by one, so without merging
+  every step becomes a process of its own,
   with its own generic production and yield losses. A reactant is only
   merged when the same template applies to it, the step consumes one of the
   reactants of the current step again (the same alcohol in each
@@ -614,6 +615,16 @@ and `Retrosynthesis-Policy`.
   case, it can quickly result in a large number of processes, since processes
   are again generated for the inputs of these alternatives according to the same
   rules of the builder.
+- `missing_reagent_flow` (optional, default is `True`) - Gives a reaction
+  whose reactants are incomplete an input for the reagent that is missing.
+  A retrosynthesis tool returns the precursors of a reaction and often not
+  its reagents, e.g. the chlorinating agent of a chlorination, so the
+  product carries atoms that no reactant brings. The flow stands for that
+  reagent, is named after the elements it covers, e.g. `missing reagent,
+  Cl`, and carries their mass per kg of product, which is the smallest
+  mass the reagent can have. It has no provider, so it stands out as the
+  one input that has to be replaced, and it is not part of the yield
+  losses. See the balance of a generated process below.
 - `gen_process` (optional, default is `None`) - The ID of a generic production
   process can be provided that is linked to every process the builder generates.
   This process needs to describe the generic production of chemicals per mass of
@@ -757,8 +768,9 @@ does not close keeps the difference as the additional property
 seen in openLCA and not only in the log, and a build that generated such
 processes lists them at the end, the largest difference first. Without a
 balancing process, none of the generated processes closes by mass, so this
-is said once when the builder is created rather than only per process. These are not named
-as molecules: the atoms are known (`Cl 1, H 1` for the hydrogen chloride
+is said once when the builder is created rather than only per process.
+These are not named as molecules: the atoms are known (`Cl 1, H 1` for the
+hydrogen chloride
 of an esterification with an acid chloride), the mass of them is the gap,
 and the whole gap goes to the one balancing flow of `bal_process`.
 
