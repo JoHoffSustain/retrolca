@@ -405,7 +405,7 @@ of retrolca and can be used everywhere where this protocol is expected.
 
 ```python
 caching_tool = r.CachingRetroTool("out/cached_reactions.db", tool)
-caching_tool.expand("CCOP(=O)(OCC)OCC")
+caching_tool.expand("CCCCN1CCCC1=O")
 # ...
 ```
 
@@ -954,7 +954,7 @@ of the client and a category of its own.
 
 A bio-based chemical is a case of its own. The reactions of a fermentation
 or of an enzymatic step are in the biocatalysis template set of a model and
-not in its general one, so sorbitol from glucose is found by
+not in its general one, so lactic acid from glucose is found by
 `reaxys_biocatalysis` and not by `reaxys`. Pass `biosynthesis=True` to the
 client, which asks that set and says so in the log; a model without a
 biocatalysis counterpart is asked as it is:
@@ -968,6 +968,73 @@ differs, and note that `max_variants` decides how many reactions become
 processes and not how many were proposed: a route the backend proposed in
 third place is not in the database with `max_variants=2`, although the
 backend did find it.
+
+### A queue of models
+
+[examples/queue.py](examples/queue.py) builds a list of chemicals with
+several models in one run. A job is one model with its settings, and it
+writes to a folder of its own:
+
+```python
+JOBS = [
+    Job(AIZYNTH),
+    Job(retro.AskcosModel.REAXYS),
+    Job(retro.AskcosModel.PISTACHIO),
+]
+```
+
+Which model proposes the better route is rarely clear in advance, and it
+differs from chemical to chemical, so where ASKCOS is available it is
+usually worth running all of them and comparing the chains in openLCA.
+
+The depth and the number of variants come from the backend, because the
+models do not cost the same: AiZynthFinder runs locally, so it goes four
+levels deep with four variants, while every expansion of ASKCOS is a
+request over its API, so it takes two levels with three variants. The
+four numbers are `ZYNTH_LEVELS`, `ZYNTH_VARIANTS`, `ASKCOS_LEVELS` and
+`ASKCOS_VARIANTS` at the top of the file, and a job that wants something
+else says so:
+
+```python
+JOBS = [
+    Job(AIZYNTH),                                   # 4 levels, 4 variants
+    Job(retro.AskcosModel.REAXYS),                  # 2 levels, 3 variants
+    Job(retro.AskcosModel.PISTACHIO, levels=3),     # 3 levels, 3 variants
+]
+```
+
+The depth is not part of the folder name, so give `label` to two jobs of
+one model that differ only in it.
+
+A setting that is not named is off, so these jobs run without costs,
+without biosynthesis and without protecting-group chemistry. Name the
+ones that should be on:
+
+```python
+JOBS = [
+    Job(AIZYNTH, costs=True),
+    Job(retro.AskcosModel.REAXYS, biosynthesis=True),
+    Job(retro.AskcosModel.REAXYS, protecting_groups=True),
+]
+```
+
+The folder of a job carries its settings, `reaxys`, `reaxys-bio`,
+`reaxys-pg`, so two jobs of the same model do not write into each other,
+and `label` overrides that name. Every job gets its folder as its
+`own_category` and `ROOT` as its `generated_root`, so a job links the
+background of the database and what it generated itself, and never what
+another job generated: a chain of one model cannot end early in a process
+of another, which is what makes the results comparable.
+
+The queue writes nothing outside openLCA, no files and no logs. It skips
+a chemical that the job has already built, so it can be stopped and
+started again, and a chemical in the background database is still built,
+as the point of the run is the route and not the link. A target that
+fails is reported and the queue goes on; the counts of every job are
+printed at the end.
+
+Set `BAL_PROCESS` before a run that is meant to be calculated, as without
+a balancing process no generated process closes by mass.
 
 ### Expanding existing processes
 

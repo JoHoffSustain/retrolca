@@ -10,7 +10,7 @@ import retrolca as retro
 MODEL = retro.AskcosModel.REAXYS
 
 # Set this for a chemical that is made by fermentation or with enzymes,
-# e.g. sorbitol from glucose. The biocatalysis set of the model is then
+# e.g. lactic acid from glucose. The biocatalysis set of the model is
 # asked, reaxys_biocatalysis instead of reaxys, as the reactions of such a
 # route are in that set and not in the general one.
 BIOSYNTHESIS = False
@@ -49,8 +49,8 @@ def main():
             own_category=CATEGORY,
         )
         builder.build(
-            "CC(=O)Nc1ccc(O)cc1",
-            name="paracetamol",
+            "CCCCN1CCCC1=O",
+            name="1-butylpyrrolidin-2-one",
             category=CATEGORY,
         )
 

@@ -10,7 +10,7 @@ def main():
     tool = r.AskcosClient(login, model=r.AskcosModel.PISTACHIO)
     caching_tool = r.CachingRetroTool(root / "out/cached_reactions.db", tool)
 
-    reactions, err = caching_tool.expand("CCOP(=O)(OCC)OCC")
+    reactions, err = caching_tool.expand("CCCCN1CCCC1=O")
     if err or not reactions:
         print("Query failed: ", err)
         return

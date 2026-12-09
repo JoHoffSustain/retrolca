@@ -11,7 +11,7 @@
 # one chemical at a time:
 #
 #   roots = "Retrosynthesis"
-#   roots = ["Retrosynthesis/aspirin", "Retrosynthesis/vanillin"]
+#   roots = ["Retrosynthesis/aspirin", "Retrosynthesis/paracetamol"]
 #
 # A path matches the folder itself and everything below it, so
 # "Retrosynthesis/acids" does not touch "Retrosynthesis/acids and bases".

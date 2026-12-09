@@ -42,7 +42,7 @@ def main():
         },
     )
 
-    reactions, err = tool.expand("CCOP(=O)(OCC)OCC")
+    reactions, err = tool.expand("CCCCN1CCCC1=O")
     if err or not reactions:
         print("Query failed: ", err)
         return

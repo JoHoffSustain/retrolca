@@ -29,8 +29,8 @@ class AskcosModel:
 
         A bio-based chemical is made by fermentation or with enzymes, and
         the reactions of such a route are in the biocatalysis template set
-        of a model rather than in its general one: sorbitol from glucose is
-        a hydrogenation of a sugar, not a reaction of the patent corpus.
+        of a model rather than in its general one: lactic acid from
+        glucose is a fermentation, not a reaction of the patent corpus.
         Returns the model itself when it has no biocatalysis counterpart,
         so that it can be used for any model.
         """
