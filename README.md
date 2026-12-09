@@ -882,59 +882,36 @@ a screening life cycle costing: either while the processes are built, with
 
 <summary>How the costs are modelled, and how to run the script</summary>
 
-The question such a costing answers is what the route buys from the
-background per kg of product. Three things about how openLCA calculates
-costs decide how that has to be modelled:
+openLCA reads a cost only when the exchange has a currency, counts a
+product input as a cost and a product output as a revenue, and never takes
+the price from the linked provider. A background database that carries
+revenues on its production outputs therefore sums to added value, not to
+costs.
 
-- A cost is only read when the exchange has a currency set.
-- A product input counts as a cost, a product output as a revenue, and the
-  price of a linked provider is never used.
-- Total net costs are the sum over all processes of the scaling factor
-  times their own exchange costs.
-
-Summing a chain in which every process carries revenues therefore gives
-added value or turnover, not costs. A background database that has
-revenues on its production outputs and no costs on their inputs produces
-LCC results that are artefacts of exactly that.
-
-So each flow is priced exactly once, where the foreground buys it from the
-background:
+The recommendation is thus to remove the costs of the background on
+exchange level and to price each flow once, where the foreground buys it:
 
 | | cost |
 |---|---|
-| background processes | none, neither on inputs nor on outputs |
+| background processes | none |
 | foreground input with a background provider | amount x price of the flow |
-| foreground input made by the foreground | none, it is made and not bought |
-| foreground outputs | none, no revenue |
+| foreground input made by the foreground | none |
+| foreground outputs | none |
 
-The total net costs are then the purchase bill per functional unit, and in
-the contribution tree every foreground node carries the production cost of
-its own intermediate, for any number of steps. Labour, capital, overhead,
-waste fees and margin are not in it.
+The total net costs of the product system are then the predicted purchase
+cost of the final product per functional unit, which is what the LCC is
+about. Labour, capital, overhead, waste fees and margin are not in it.
 
-[examples/set_costs.jy](examples/set_costs.jy) applies this. It runs in
-openLCA under `Tools > Developer tools > Python`, as it writes the
-exchanges directly, and it reads the price from the description of the
-flow, where it stays after the exchange prices have been deleted; both
-`price: 0.74 EUR2005` and `Price: 0.74 EUR/kg` are read. The price is per
-reference unit of the flow, so the amount is converted first, with the
-conversion factor of its unit divided by the one of its flow property.
+[examples/set_costs.jy](examples/set_costs.jy) does this in openLCA under
+`Tools > Developer tools > Python`. It reads the price from the flow, both
+`price: 0.74 EUR2005` and `Price: 0.74 EUR/kg`, and converts the amount to
+the reference unit of the flow first.
 
-Run it after the routes have been generated, cleaned up and relinked,
-because whether an input is bought or made depends on the final providers.
-It needs a currency of the prices and stops if the database has none:
-it takes the first one whose code or name is `EUR2005` or `EUR`, and
-`CURRENCY_HINTS` in the script is where another one is named. It reports
-first: `DRY_RUN = True` prints the counts, ten examples and the flows that
-the foreground buys and that document no price, which are what the costing
-is blind to. Back up the database before
-letting it write, and close and reopen the database afterwards, as openLCA
-caches what it has read.
-
-A check worth doing once: the total of openLCA has to equal the bill of
-purchases, i.e. the amount of every purchased background input per
-functional unit times its price. If the two differ, a link or a price sits
-in the wrong place.
+Run it after the routes have been generated, cleaned up and relinked, as
+whether an input is bought or made depends on the final providers.
+`DRY_RUN = True` prints what it would write and the bought flows that
+document no price, which are where the costing underestimates. Back up the
+database before letting it write, and reopen it afterwards.
 
 </details>
 
