@@ -677,10 +677,12 @@ When you create a `ProcessBuilder` it takes the following parameters:
   flow without a price gets no cost rather than a guessed one, and the
   report of a build names the bought flows that have none, which is where
   the costing underestimates.
-  This covers the foreground only: clearing the cost information of the
-  background database stays the job of
-  [examples/set_costs.jy](examples/set_costs.jy), which is also what to use
-  for a database whose processes were generated earlier.
+  This covers the foreground only, and it prices the processes as they are
+  written: with several variants, most of them are deleted again in the
+  cleanup. The usual way is therefore to leave this off and to price the
+  routes that stay with [examples/set_costs.jy](examples/set_costs.jy),
+  which also clears the cost information of the background; see the costs
+  of a generated chain below.
 - `own_category` (optional, default is `None`) - The category under which
   this run writes its processes, e.g. `Retrosynthesis/reaxys`. When it is
   given, a process that another run generated is not linked as a provider.
@@ -871,51 +873,6 @@ which resets the counters of the target as the end of a build does.
 </details>
 
 
-### Costs of a generated chain
-
-`retrolca` can price what a generated route buys from the background, for
-a screening life cycle costing: either while the processes are built, with
-`costs=True` on the builder, or afterwards over a whole database with
-[examples/set_costs.jy](examples/set_costs.jy).
-
-<details>
-
-<summary>How the costs are modelled, and how to run the script</summary>
-
-openLCA reads a cost only when the exchange has a currency, counts a
-product input as a cost and a product output as a revenue, and never takes
-the price from the linked provider. A background database that carries
-revenues on its production outputs therefore sums to added value, not to
-costs.
-
-The recommendation is thus to remove the costs of the background on
-exchange level and to price each flow once, where the foreground buys it:
-
-| | cost |
-|---|---|
-| background processes | none |
-| foreground input with a background provider | amount x price of the flow |
-| foreground input made by the foreground | none |
-| foreground outputs | none |
-
-The total net costs of the product system are then the predicted purchase
-cost of the final product per functional unit, which is what the LCC is
-about. Labour, capital, overhead, waste fees and margin are not in it.
-
-[examples/set_costs.jy](examples/set_costs.jy) does this in openLCA under
-`Tools > Developer tools > Python`. It reads the price from the flow, both
-`price: 0.74 EUR2005` and `Price: 0.74 EUR/kg`, and converts the amount to
-the reference unit of the flow first.
-
-Run it after the routes have been generated, cleaned up and relinked, as
-whether an input is bought or made depends on the final providers.
-`DRY_RUN = True` prints what it would write and the bought flows that
-document no price, which are where the costing underestimates. Back up the
-database before letting it write, and reopen it afterwards.
-
-</details>
-
-
 ### A queue of models
 
 [examples/queue.py](examples/queue.py) builds a list of chemicals with
@@ -1036,3 +993,42 @@ or move them from some _inbox_ category to another category of the database.
 After this, you can run the [cleanup.jy](examples/cleanup.jy) script directly in
 openLCA to delete the other generated processes. If you are using the desktop version of
 openLCA, make sure to close and reopen the database to refresh it.
+
+
+### Costs of a generated chain
+
+A screening life cycle costing comes last, after the cleanup. Whether an
+input is bought or made depends on the final providers, and most of the
+generated processes are deleted again, so pricing them while they are
+written prices flows that are thrown away.
+
+<details>
+
+<summary>How the costs are modelled, and how to run the script</summary>
+
+openLCA reads a cost only when the exchange has a currency, counts a
+product input as a cost and a product output as a revenue, and never takes
+the price from the linked provider. A background database that carries
+revenues on its production outputs therefore sums to added value, not to
+costs.
+
+The recommendation is thus to remove the costs of the background on
+exchange level and to price each flow once, where the foreground buys it.
+The total net costs of the product system are then the predicted purchase
+cost of the final product per functional unit. Labour, capital, overhead,
+waste fees and margin are not in it.
+
+[examples/set_costs.jy](examples/set_costs.jy) does this in openLCA under
+`Tools > Developer tools > Python`. It reads the price from the flow, both
+`price: 0.74 EUR2005` and `Price: 0.74 EUR/kg`, and converts the amount to
+the reference unit of the flow first. `DRY_RUN = True` prints what it
+would write and the bought flows that document no price, which are where
+the costing underestimates. Back up the database before letting it write,
+and reopen it afterwards.
+
+The builder can also price the inputs while it writes the processes, with
+`costs=True`, by the same rule. That is for a run that builds one route
+and keeps it; with several variants, most of what it prices is deleted in
+the cleanup, and the background still has to be cleared with the script.
+
+</details>
