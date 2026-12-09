@@ -501,13 +501,6 @@ When you create a `ProcessBuilder` it takes the following parameters:
   and if yes, it links the respective processes that produce these products as
   providers of the inputs. If not, it recursively generates processes for these
   inputs and links them.
-Each generated process gets a description with the score, the feasibility
-and the expansion policy of its reaction, e.g.
-`score=0.0357 feasibility=0.9999 policy=uspto`, so that it can be seen in
-openLCA which model proposed the route. The same values are stored as the
-additional properties `Retrosynthesis-Score`, `Retrosynthesis-Feasibility`
-and `Retrosynthesis-Policy`.
-
 - `protecting_groups` (optional, default is `False`) - Whether reactions
   that take a derivative of the product apart are built. Policies trained
   on patent reactions are full of protecting-group chemistry, so the
@@ -722,6 +715,13 @@ and `Retrosynthesis-Policy`.
   tried first. A database without a fitting system gets a warning and no
   entry rather than an entry that cannot be read.
 
+Each generated process gets a description with the score, the feasibility
+and the expansion policy of its reaction, e.g.
+`score=0.0357 feasibility=0.9999 policy=uspto`, so that it can be seen in
+openLCA which model proposed the route. The same values are stored as the
+additional properties `Retrosynthesis-Score`, `Retrosynthesis-Feasibility`
+and `Retrosynthesis-Policy`.
+
 Where several processes produce a chemical, the provider that is linked is
 selected by `DefaultProviderSelector`, which prefers a market over a
 production process, as a market is what a consumer of the chemical buys;
@@ -820,8 +820,12 @@ available instead of generating a duplicate process.
 
 ### The report of a build
 
-Every `build` of a target writes a report when it is done, so that the run
-does not have to be read line by line to see what came out of it:
+Every `build` of a target writes a report of what it produced when it is
+done, so that the run does not have to be read line by line.
+
+<details>
+
+<summary>What the report says, and how to shorten it</summary>
 
 ```
 INFO retrolca.builder: --- retrolca build report ---
@@ -863,11 +867,24 @@ that follow.
 
 The report can also be written on demand with `builder.log_report()`,
 which resets the counters of the target as the end of a build does.
+
+</details>
+
+
 ### Costs of a generated chain
 
-A screening life cycle costing over a generated route should answer what
-the route buys from the background per kg of product. Three things about
-how openLCA calculates costs decide how that has to be modelled:
+`retrolca` can price what a generated route buys from the background, for
+a screening life cycle costing: either while the processes are built, with
+`costs=True` on the builder, or afterwards over a whole database with
+[examples/set_costs.jy](examples/set_costs.jy).
+
+<details>
+
+<summary>How the costs are modelled, and how to run the script</summary>
+
+The question such a costing answers is what the route buys from the
+background per kg of product. Three things about how openLCA calculates
+costs decide how that has to be modelled:
 
 - A cost is only read when the exchange has a currency set.
 - A product input counts as a cost, a product output as a revenue, and the
@@ -919,11 +936,21 @@ purchases, i.e. the amount of every purchased background input per
 functional unit times its price. If the two differ, a link or a price sits
 in the wrong place.
 
+</details>
+
+
 ### A queue of models
 
 [examples/queue.py](examples/queue.py) builds a list of chemicals with
-several models in one run. A job is one model with its settings, and it
-writes to a folder of its own:
+several models in one run, each into a folder of its own, so that the
+routes of the models can be compared in openLCA.
+
+<details>
+
+<summary>Setting up the jobs, and reading what came out</summary>
+
+A job is one model with its settings, and it writes to a folder of its
+own:
 
 ```python
 JOBS = [
@@ -1004,6 +1031,9 @@ proposed first, and a route proposed in third place is not in the
 database at all with two variants. Ask the tool for the whole answer with
 `tool.expand(code)` when the order of the answer itself matters; with a
 `CachingRetroTool` that costs no further request after a build.
+
+</details>
+
 
 ### Expanding existing processes
 
