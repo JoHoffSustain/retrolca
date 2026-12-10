@@ -1032,3 +1032,80 @@ and keeps it; with several variants, most of what it prices is deleted in
 the cleanup, and the background still has to be cleared with the script.
 
 </details>
+
+
+### Regionalising a chain
+
+[examples/regionalize.jy](examples/regionalize.jy) copies a finished chain
+once per region and links each copy to the background of its region. It
+comes after the costing, as the copies take the chain as it is, with its
+providers and its costs.
+
+<details>
+
+<summary>What a regional copy changes, and how to set the regions up</summary>
+
+A region is a folder, a list of location codes, a generic production
+process and a balancing process:
+
+```python
+REGIONS = [
+    {
+        "name": "WEU",
+        "locations": ["WEU", "RER", "DE", "FR", "NL", "BE", ...],
+        "gen": "<uuid of the generic production process of WEU>",
+        "bal": "<uuid of the balancing process of WEU>",
+    },
+    ...
+]
+```
+
+The direct impacts of a region sit in its generic production process, so
+every copy links that one instead of the generic process the chain was
+built with, and the balancing process of the region instead of the one it
+was built with. `GEN_PROCESS` and `BAL_PROCESS` name the two that are
+replaced, i.e. the ones that were passed to the builder.
+
+In a copy, every input that another process of the chain makes is linked
+to the copy of that process, so a regional chain stays within itself. An
+input that is bought from the background is linked to a provider of the
+region: the location codes of the region are tried in the order they are
+given, a market before a production process of the same location. Where
+the region has none, `FALLBACK_LOCATIONS` is tried, `RoW` and then `GLO`,
+and where that fails too the input keeps the provider of the original
+chain. Nothing that `retrolca` generated is ever taken as a background
+provider, so a copy of one region cannot be linked into the chain of
+another.
+
+The last process of each copy carries the report in its description:
+
+```
+Regionalised for WEU.
+14 of 19 background input(s) linked in the region, 4 through a fallback
+location, 1 kept the provider of the original chain.
+
+In the region:
+  toluene (RER)
+  ...
+Fallback:
+  xylene (RoW)
+Kept, no provider found:
+  special reagent
+```
+
+The product flows are not copied, so a flow is produced by the original
+chain and by every regional copy of it; which one a product system uses
+is decided by the provider of the exchange that links it.
+
+As with the other scripts: run it in openLCA under `Tools > Developer
+tools > Python`, start with `DRY_RUN = True`, which prints the report of
+every region and writes nothing, back the database up before letting it
+write, and close and reopen the database afterwards.
+
+Note that the four regions that are not ecoinvent location codes are
+written in the script as the codes of their members. Check those lists
+against your background database before the first run; a code that is not
+in the database simply never matches, so the region falls back to RoW
+everywhere and the report says so.
+
+</details>
