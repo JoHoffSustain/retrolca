@@ -15,10 +15,18 @@
 # For the raw material and energy cost of a route, every flow is priced
 # exactly once, where the foreground buys it from the background:
 #
-#   background processes                   no costs at all
 #   foreground input from the background   cost = amount x price
 #   foreground input from the foreground   no cost (it is made, not bought)
 #   foreground outputs                     no revenue
+#
+# The costs that the background carries are not deleted. openLCA converts
+# the cost of an exchange into the reference currency of the database with
+# the conversion factor of the currency of that exchange, so the script
+# writes the costs of the foreground in a currency of its own, makes that
+# one the reference currency, and sets the factor of every other currency
+# to 0: the background then converts to zero and the total of a product
+# system is the purchase bill of the foreground. Nothing is lost, and
+# putting the factors back restores what the database did before.
 #
 # The total net costs of the product system are then the purchase bill per
 # functional unit, and in the contribution tree each foreground node shows
@@ -53,9 +61,10 @@ FOREGROUND = "Retrosynthesis"
 # Report only. Set to False to write.
 DRY_RUN = True
 
-# Remove the cost information of the background processes as well. The
-# costing is only meaningful when the background carries none.
-CLEAR_BACKGROUND = True
+# Delete the cost information of the background processes. Not needed:
+# the conversion factor of their currency is set to 0, which has the same
+# effect on the result and can be undone.
+CLEAR_BACKGROUND = False
 
 # Price the inputs of a foreground process that have no provider at all,
 # such as a cut-off or a missing reagent. They are bought from outside the
@@ -63,9 +72,23 @@ CLEAR_BACKGROUND = True
 # in the report.
 PRICE_UNLINKED_INPUTS = True
 
-# How the currency of the prices is recognised, lower case, without
-# spaces: both the code and the name of the currency are checked.
-CURRENCY_HINTS = ["eur2005", "eur"]
+# The currency the costs of the foreground are written in. The script
+# creates it if the database does not have it, makes it the reference
+# currency, and sets the conversion factor of every other currency to 0.
+FOREGROUND_CURRENCY = "EUR2024 foreground"
+FOREGROUND_CURRENCY_CODE = "EUR2024fg"
+
+# What one unit of the foreground currency is worth in the currency the
+# prices in the flows are given in. The prices of a background database
+# are usually EUR2005 and one EUR2024 is worth 0.671 EUR2005, so a price
+# is divided by this to become a price in EUR2024. Set it to 1 to write
+# the prices exactly as they are documented.
+PRICE_IN_FOREGROUND_CURRENCY = 0.671
+
+# Set the conversion factor of every other currency to 0, which is what
+# keeps the costs of the background out of the result. Set it to False to
+# leave the currencies alone, e.g. to compare the two totals.
+ZERO_OTHER_CURRENCIES = True
 
 # How a price is written in a description.
 PRICE_PATTERN = re.compile(
@@ -149,29 +172,67 @@ def flow_prices():
     return prices, names, types
 
 
-def currency_id():
-    """The id of the currency of the prices, or None."""
-    found = []
-    def read(r):
-        found.append((r.getLong(1), r.getString(2), r.getString(3)))
-        return True
-    try:
-        sql.query("select id, name, code from tbl_currencies", read)
-    except Exception:
-        del found[:]
-        sql.query("select id, name, name from tbl_currencies", read)
-    for cid, name, code in found:
-        for text in [code, name]:
-            if not text:
-                continue
-            flat = text.lower().replace(" ", "")
-            for hint in CURRENCY_HINTS:
-                if flat == hint:
-                    print "Currency: %s (%s)" % (name, code)
-                    return cid
-    print "Currencies in the database: %s" % ", ".join(
-        [str(f[1]) for f in found])
-    return None
+def setup_currency():
+    """The currency of the foreground, as (id, what was done).
+
+    It is created when the database does not have it, made the reference
+    currency, and every other currency is set to a conversion factor of
+    0, so that the costs the background carries convert to zero.
+    """
+    from org.openlca.core.model import Currency
+
+    all_of_them = list(db.getAll(Currency))  # noqa: F821
+    wanted = FOREGROUND_CURRENCY.lower().replace(" ", "")
+    found = None
+    for c in all_of_them:
+        for text in [c.name, c.code]:
+            if text and text.lower().replace(" ", "") == wanted:
+                found = c
+                break
+        if found:
+            break
+
+    done = []
+    if found is None:
+        found = Currency()
+        found.name = FOREGROUND_CURRENCY
+        found.code = FOREGROUND_CURRENCY_CODE
+        found.conversionFactor = 1.0
+        found.description = (
+            "The currency of the foreground costs and the reference "
+            "currency of this database. Every other currency has a "
+            "conversion factor of 0, so that the costs of the background "
+            "do not enter the result; set them back to restore it.")
+        if DRY_RUN:
+            done.append("would create the currency %s" % FOREGROUND_CURRENCY)
+            return None, done
+        found = db.insert(found)  # noqa: F821
+        all_of_them.append(found)
+        done.append("created the currency %s" % FOREGROUND_CURRENCY)
+
+    zeroed = 0
+    changes = []
+    for c in all_of_them:
+        factor = 1.0 if c.id == found.id else (
+            0.0 if ZERO_OTHER_CURRENCIES else c.conversionFactor)
+        ref = found
+        if c.conversionFactor == factor and c.referenceCurrency \
+                and c.referenceCurrency.id == found.id:
+            continue
+        if c.id != found.id and ZERO_OTHER_CURRENCIES:
+            zeroed += 1
+        c.conversionFactor = factor
+        c.referenceCurrency = ref
+        changes.append(c)
+    if changes and not DRY_RUN:
+        for c in changes:
+            db.update(c)  # noqa: F821
+    if changes:
+        done.append("%s %s the reference currency%s" % (
+            "would make" if DRY_RUN else "made", FOREGROUND_CURRENCY,
+            (", %d other currenc(y/ies) set to a factor of 0" % zeroed)
+            if zeroed else ""))
+    return found.id, done
 
 
 def exchanges_of(process_ids):
@@ -223,13 +284,15 @@ def main():
         return
     print "%d foreground process(es)" % len(fore)
 
-    cid = currency_id()
-    if cid is None:
-        print ("ERROR: no currency of the prices found. Create one whose"
-               " code or name is one of %s, or add yours to"
-               " CURRENCY_HINTS, and run again." % ", ".join(
-                   [h.upper() for h in CURRENCY_HINTS]))
+    cid, done = setup_currency()
+    for line in done:
+        print "Currency: %s" % line
+    if cid is None and not DRY_RUN:
+        print "ERROR: the currency of the foreground could not be set up"
         return
+    if PRICE_IN_FOREGROUND_CURRENCY != 1:
+        print "Prices: divided by %s to become %s" % (
+            PRICE_IN_FOREGROUND_CURRENCY, FOREGROUND_CURRENCY)
 
     prices, names, types = flow_prices()
     print "%d flow(s) document a price" % len(prices)
@@ -262,14 +325,16 @@ def main():
         amount = amount_in_reference_unit(row)
         if amount is None:
             continue
-        row["costs"] = amount * price
+        # the price is documented in the currency of the background, the
+        # cost is written in the currency of the foreground
+        row["costs"] = amount * price / PRICE_IN_FOREGROUND_CURRENCY
         row["price"] = price
         priced.append(row)
 
     print "%d input(s) priced, %d of them without a provider" % (
         len(priced), unlinked)
     print "%d exchange(s) of the foreground carry no cost" % len(cleared_fore)
-    print "Examples:"
+    print "Examples (amount x price = cost in %s):" % FOREGROUND_CURRENCY
     for row in priced[:10]:
         print "  %-44s %10.5f x %8.4f = %10.5f" % (
             (names.get(row["flow"], "") or "")[:44],

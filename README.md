@@ -1012,24 +1012,36 @@ the price from the linked provider. A background database that carries
 revenues on its production outputs therefore sums to added value, not to
 costs.
 
-The recommendation is thus to remove the costs of the background on
-exchange level and to price each flow once, where the foreground buys it.
-The total net costs of the product system are then the predicted purchase
-cost of the final product per functional unit. Labour, capital, overhead,
-waste fees and margin are not in it.
+Those costs are not deleted. openLCA converts the cost of an exchange
+into the reference currency of the database with the conversion factor of
+the currency of that exchange, so a cost in a currency whose factor is 0
+contributes nothing. The foreground therefore gets a currency of its own,
+that currency becomes the reference currency, and every other currency is
+set to a factor of 0: the background converts to zero, the total net
+costs of the product system are the predicted purchase cost of the final
+product per functional unit, and putting the factors back restores what
+the database did before. Labour, capital, overhead, waste fees and margin
+are not in it.
 
 [examples/set_costs.jy](examples/set_costs.jy) does this in openLCA under
-`Tools > Developer tools > Python`. It reads the price from the flow, both
+`Tools > Developer tools > Python`. It creates `EUR2024 foreground` when
+the database does not have it, makes it the reference currency, zeroes
+the others, and prices each flow once where the foreground buys it from
+the background. It reads the price from the flow, both
 `price: 0.74 EUR2005` and `Price: 0.74 EUR/kg`, and converts the amount to
-the reference unit of the flow first. `DRY_RUN = True` prints what it
-would write and the bought flows that document no price, which are where
-the costing underestimates. Back up the database before letting it write,
-and reopen it afterwards.
+the reference unit of the flow first. The prices of a background database
+are usually EUR2005, so they are divided by
+`PRICE_IN_FOREGROUND_CURRENCY`, 0.671 for EUR2024, to become prices in the
+currency of the foreground; set it to 1 to write them as documented.
+`DRY_RUN = True` prints what it would write and the bought flows that
+document no price, which are where the costing underestimates. Back up
+the database before letting it write, and reopen it afterwards.
 
 The builder can also price the inputs while it writes the processes, with
-`costs=True`, by the same rule. That is for a run that builds one route
-and keeps it; with several variants, most of what it prices is deleted in
-the cleanup, and the background still has to be cleared with the script.
+`costs=True`, by the same rule, and it writes them in the reference
+currency of the database, which is the currency of the foreground once
+the script has run. That is for a run that builds one route and keeps it;
+with several variants, most of what it prices is deleted in the cleanup.
 
 </details>
 

@@ -388,8 +388,21 @@ def _price_in(text: str, keyword: bool = True) -> float | None:
 
 
 def currency_of(client: ipc.ProtoClient) -> o.Ref | None:
-    """The currency of the prices, by its code or its name."""
+    """The currency the costs are written in.
+
+    The reference currency of the database comes first, as openLCA
+    converts the cost of an exchange into it with the conversion factor
+    of the currency of that exchange: a cost written in a currency whose
+    factor is 0 contributes nothing, which is how the costs of the
+    background are kept out of the result (see examples/set_costs.jy).
+    Without a reference currency, the currency of the prices is taken by
+    its code or its name.
+    """
     currencies = list(client.get_all(o.Currency))
+    for c in currencies:
+        ref = c.ref_currency
+        if ref and ref.id and ref.id == c.id:
+            return c.to_ref()
     for c in currencies:
         for text in [c.code, c.name]:
             if text and text.lower().replace(" ", "") in CURRENCY_HINTS:
