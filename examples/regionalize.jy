@@ -49,48 +49,78 @@ BAL_PROCESS = ""
 #   gen        the UUID of the generic production process of the region
 #   bal        the UUID of the balancing process of the region
 #
-# The location codes have to be the ones of your background database.
-# WEU, EEU, RNA and RA are not ecoinvent codes, so they are written here
-# as the codes of their members; check these lists before the first run.
+# The location codes have to be the ones of your background database:
+# a code that no process carries never matches, so the region falls back
+# to RoW everywhere. The lists below were taken from a database whose
+# manufacturing folder uses 106 locations; check them against yours.
+#
+# The first code of the list that has a provider for the flow wins, so
+# the order is the modelling decision. The lists put the code of the
+# region first, then the aggregates that stand for it, then the member
+# countries. For WEU and RER the European aggregates come before the
+# countries, as RER carries hundreds of markets while most single
+# countries carry production datasets only; for EEU the countries come
+# first, as they are the only datasets that are really Eastern European.
 REGIONS = [
     {
         "name": "WEU",
-        "locations": ["WEU", "RER", "DE", "FR", "NL", "BE", "IT", "ES",
-                      "GB", "AT", "CH", "SE", "NO", "DK", "FI", "PT",
-                      "IE", "LU", "GR"],
+        # the European aggregates carry the markets; the countries are
+        # ordered by their chemical industry and not by how many datasets
+        # they have, which is why CH, the home of ecoinvent, sits late
+        "locations": ["WEU", "RER without RU", "RER", "RER without CH",
+                      "RER without DE+CH", "RER without AT",
+                      "RER without CH+AT", "UCTE", "UCTE without DE",
+                      "DE", "FR", "NL", "BE", "IT", "ES", "GB", "AT",
+                      "CH", "SE", "NO", "DK", "FI"],
         "gen": "",
         "bal": "",
     },
     {
         "name": "EEU",
-        "locations": ["EEU", "PL", "CZ", "SK", "HU", "RO", "BG", "SI",
-                      "HR", "EE", "LV", "LT", "RS", "RER"],
+        # the countries first, as they are the only datasets that really
+        # are Eastern European; everything else falls to Europe
+        "locations": ["EEU", "PL", "CZ", "SK", "RO", "BG", "LT", "RS",
+                      "RoE", "RER without RU", "RER", "RER without CH"],
         "gen": "",
         "bal": "",
     },
     {
         "name": "RER",
-        "locations": ["RER", "RER w/o CH+DE", "Europe without Switzerland",
-                      "WEU", "EEU"],
+        "locations": ["RER", "RER without RU", "RER without CH",
+                      "RER without DE+CH", "RER without AT",
+                      "RER without CH+AT", "UCTE", "UCTE without DE",
+                      "WEU", "DE", "FR", "CH", "IT", "NL", "PL", "RoE"],
         "gen": "",
         "bal": "",
     },
     {
         "name": "RNA",
-        "locations": ["RNA", "NAFTA", "US", "CA", "MX"],
+        # CA-QC has many datasets, but they are Quebec hydro and
+        # aluminium, so the national ones come first
+        "locations": ["RNA", "US", "CA", "MX", "CA-QC", "CA-ON", "CA-AB",
+                      "CA-SK", "US-LA", "US-TRE", "IAI-RNA"],
         "gen": "",
         "bal": "",
     },
     {
         "name": "CN",
-        "locations": ["CN"],
+        "locations": ["CN", "CN-NM", "CN-ZJ", "UN-EASIA", "RAS"],
         "gen": "",
         "bal": "",
     },
     {
-        "name": "RA",
-        "locations": ["RA", "RAS", "IN", "JP", "KR", "TW", "TH", "VN",
-                      "ID", "MY", "SG", "PH"],
+        "name": "RAS",
+        "locations": ["RAS", "RAS without CN", "UN-EASIA", "UN-SEASIA",
+                      "SAS",
+                      # south, east and south-east Asia
+                      "IN", "JP", "KR", "TH", "MY", "TW", "SG", "PH",
+                      "BD", "ID", "VN", "KZ", "BN",
+                      # western Asia; take these out if the generic
+                      # process of RAS is not meant to cover them
+                      "SA", "QA", "AE", "TR", "IL", "KW", "IR", "IQ",
+                      "OM", "AZ", "JO",
+                      # China last, as it is a region of its own here
+                      "CN"],
         "gen": "",
         "bal": "",
     },
@@ -262,6 +292,18 @@ def background_providers(generated_ids):
     return providers
 
 
+def is_market(provider):
+    """Is this provider a market dataset?
+
+    Not the same as a high rank in kind_of: the production dataset of
+    the flow ranks above a market of another flow, as it is the better
+    provider, but it is not a market.
+    """
+    name = provider["name"].lower()
+    return (name.startswith("market for ")
+            or name.startswith("market group for "))
+
+
 def kind_of(provider):
     """A market outranks a production process, as in the process builder."""
     name = provider["name"].lower()
@@ -277,10 +319,9 @@ def kind_of(provider):
 
 
 def best_of(candidates):
+    """The best of several providers of the same location."""
     if not candidates:
         return None
-    if not PREFER_MARKET:
-        return candidates[0]
     best = candidates[0]
     for c in candidates[1:]:
         if kind_of(c) > kind_of(best):
@@ -288,20 +329,41 @@ def best_of(candidates):
     return best
 
 
+def first_in(codes, candidates, markets_only):
+    """The first location of the list that has a provider of the flow."""
+    for code in codes:
+        hits = [c for c in candidates if c["location"] == code]
+        if markets_only:
+            hits = [c for c in hits if is_market(c)]
+        if hits:
+            return best_of(hits), code
+    return None, None
+
+
 def pick_provider(flow_id, region, providers):
     """The provider of a flow in a region, and the location it came from.
 
-    The locations of the region first, in the order they are given, then
-    the fallback locations. Returns (None, None) when the flow has no
-    provider in any of them.
+    A market is what a consumer of the chemical buys and it is already a
+    mix of its producers, so the region is searched twice: first for a
+    market, then for any provider. A market of the region therefore wins
+    over a production dataset of the region even when the production
+    dataset sits at a better location in the list, while the order still
+    decides between two markets or between two production datasets.
+
+    The fallback locations are searched the same way, and only after
+    both passes over the region have failed: a production dataset of the
+    region says more about the region than a global market does.
+
+    Returns (None, None) when the flow has no provider in any of them.
     """
     candidates = providers.get(flow_id) or []
     if not candidates:
         return None, None
-    for code in list(region["locations"]) + list(FALLBACK_LOCATIONS):
-        hits = [c for c in candidates if c["location"] == code]
-        if hits:
-            return best_of(hits), code
+    for codes in [region["locations"], FALLBACK_LOCATIONS]:
+        for markets_only in ([True, False] if PREFER_MARKET else [False]):
+            provider, code = first_in(codes, candidates, markets_only)
+            if provider:
+                return provider, code
     return None, None
 
 
@@ -400,12 +462,13 @@ def relink(region, copies, by_old_id, providers):
             name = e.flow.name
             if provider is None:
                 kept.append((name, ""))
-            elif where in region["locations"]:
-                set_provider_id(e, provider["id"])
-                in_region.append((name, where))
+                continue
+            set_provider_id(e, provider["id"])
+            label = where + (", market" if is_market(provider) else "")
+            if where in region["locations"]:
+                in_region.append((name, label))
             else:
-                set_provider_id(e, provider["id"])
-                fell_back.append((name, where))
+                fell_back.append((name, label))
 
     report = report_of(region, in_region, fell_back, kept)
     return report, internal, consumed

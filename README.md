@@ -1081,11 +1081,16 @@ replaced, i.e. the ones that were passed to the builder.
 In a copy, every input that another process of the chain makes is linked
 to the copy of that process, so a regional chain stays within itself. An
 input that is bought from the background is linked to a provider of the
-region: the location codes of the region are tried in the order they are
-given, a market before a production process of the same location. Where
-the region has none, `FALLBACK_LOCATIONS` is tried, `RoW` and then `GLO`,
-and where that fails too the input keeps the provider of the original
-chain. Nothing that `retrolca` generated is ever taken as a background
+region, and the region is searched twice: first for a market, then for
+any provider. A market is what a consumer of the chemical buys and it is
+already a mix of its producers by production volume, so a market of the
+region wins over a production dataset of the region even when that one
+sits at a better location in the list; the order decides between two
+markets, or between two production datasets. Where the region has
+neither, `FALLBACK_LOCATIONS` is searched the same way, `RoW` and then
+`GLO` — after the region, so that a production dataset of the region
+still beats a global market. Where that fails too, the input keeps the
+provider of the original chain. Nothing that `retrolca` generated is ever taken as a background
 provider, so a copy of one region cannot be linked into the chain of
 another.
 
@@ -1097,13 +1102,19 @@ Regionalised for WEU.
 location, 1 kept the provider of the original chain.
 
 In the region:
-  toluene (RER)
+  toluene (RER, market)
+  styrene (DE)
   ...
 Fallback:
-  xylene (RoW)
+  xylene (RoW, market)
 Kept, no provider found:
   special reagent
 ```
+
+A line of the report names the location and says `market` when the
+provider is one, so a review can see at a glance whether a region was
+served by its market, by a production dataset of one of its countries,
+or not at all.
 
 The product flows are not copied, so a flow is produced by the original
 chain and by every regional copy of it; which one a product system uses
