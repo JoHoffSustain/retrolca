@@ -1,5 +1,9 @@
 """Builds a list of chemicals with several retrosynthesis models.
 
+The file is not called queue.py: a module of that name in this folder
+shadows the queue module of the standard library for every script that
+is started from it, and the libraries below olca-ipc import that one.
+
 Every job in the queue is one model with its own settings, and it writes
 to a folder of its own. A job never links what another job generated, so
 a chain does not end early in a process of another model and the results

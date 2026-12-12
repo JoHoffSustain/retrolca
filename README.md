@@ -875,7 +875,7 @@ which resets the counters of the target as the end of a build does.
 
 ### A queue of models
 
-[examples/queue.py](examples/queue.py) builds a list of chemicals with
+[examples/run_queue.py](examples/run_queue.py) builds a list of chemicals with
 several models in one run, each into a folder of its own, so that the
 routes of the models can be compared in openLCA.
 
