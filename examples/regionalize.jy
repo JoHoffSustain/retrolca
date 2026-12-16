@@ -57,39 +57,32 @@ BAL_PROCESS = ""
 # The first code of the list that has a provider for the flow wins, so
 # the order is the modelling decision. The lists put the code of the
 # region first, then the aggregates that stand for it, then the member
-# countries. For WEU and RER the European aggregates come before the
-# countries, as RER carries hundreds of markets while most single
-# countries carry production datasets only; for EEU the countries come
-# first, as they are the only datasets that are really Eastern European.
+# countries.
+#
+# The six regions below are the ones a background database of the
+# ecoinvent kind can actually serve. They are the cuts that the database
+# itself makes: Europe, North America, China, the rest of Asia, the rest
+# of the world and the global average. Finer political regions such as
+# Western or Eastern Europe are not modelled in it, so a chain
+# regionalised to them ends up linked to the same European datasets as
+# RER, with a name that promises a difference the inventory does not
+# have. If your background database does carry such a region, add it
+# here with its own codes.
+#
+# A chain that was built with market providers is already the European
+# variant, as a market of the chain's own region is what the builder
+# links. Take RER out of the list in that case and the run makes five
+# copies instead of six.
 REGIONS = [
     {
-        "name": "WEU",
-        # the European aggregates carry the markets; the countries are
-        # ordered by their chemical industry and not by how many datasets
-        # they have, which is why CH, the home of ecoinvent, sits late
-        "locations": ["WEU", "RER without RU", "RER", "RER without CH",
-                      "RER without DE+CH", "RER without AT",
-                      "RER without CH+AT", "UCTE", "UCTE without DE",
-                      "DE", "FR", "NL", "BE", "IT", "ES", "GB", "AT",
-                      "CH", "SE", "NO", "DK", "FI"],
-        "gen": "",
-        "bal": "",
-    },
-    {
-        "name": "EEU",
-        # the countries first, as they are the only datasets that really
-        # are Eastern European; everything else falls to Europe
-        "locations": ["EEU", "PL", "CZ", "SK", "RO", "BG", "LT", "RS",
-                      "RoE", "RER without RU", "RER", "RER without CH"],
-        "gen": "",
-        "bal": "",
-    },
-    {
         "name": "RER",
+        # the European aggregates carry the markets; single countries
+        # mostly carry production datasets only, so they come after
         "locations": ["RER", "RER without RU", "RER without CH",
                       "RER without DE+CH", "RER without AT",
                       "RER without CH+AT", "UCTE", "UCTE without DE",
-                      "WEU", "DE", "FR", "CH", "IT", "NL", "PL", "RoE"],
+                      "RoE", "DE", "FR", "CH", "IT", "NL", "BE", "ES",
+                      "GB", "AT", "PL", "SE", "NO", "DK", "FI", "CZ"],
         "gen": "",
         "bal": "",
     },
@@ -109,18 +102,38 @@ REGIONS = [
         "bal": "",
     },
     {
-        "name": "RAS",
-        "locations": ["RAS", "RAS without CN", "UN-EASIA", "UN-SEASIA",
+        "name": "Asia without China",
+        # the Asian aggregate that excludes China first, then the wider
+        # Asian ones, then the countries; CN is not in this list, or the
+        # region would buy Chinese background
+        "locations": ["RAS without CN", "RAS", "UN-EASIA", "UN-SEASIA",
                       "SAS",
                       # south, east and south-east Asia
                       "IN", "JP", "KR", "TH", "MY", "TW", "SG", "PH",
                       "BD", "ID", "VN", "KZ", "BN",
                       # western Asia; take these out if the generic
-                      # process of RAS is not meant to cover them
+                      # process of this region is not meant to cover them
                       "SA", "QA", "AE", "TR", "IL", "KW", "IR", "IQ",
-                      "OM", "AZ", "JO",
-                      # China last, as it is a region of its own here
-                      "CN"],
+                      "OM", "AZ", "JO"],
+        "gen": "",
+        "bal": "",
+    },
+    {
+        "name": "RoW",
+        # the residual region of the database: whatever the four regions
+        # above do not cover. It has no codes of its own beyond the two
+        # the fallback uses anyway, which is the point of it
+        "locations": ["RoW", "GLO"],
+        "gen": "",
+        "bal": "",
+    },
+    {
+        "name": "GLO",
+        # the global average: the global market first, then the residual
+        # and then Europe, so that a flow with no global market is bought
+        # where the database has the widest mix of it rather than left
+        # with the provider of the original chain
+        "locations": ["GLO", "RoW", "RER", "RER without CH", "UCTE"],
         "gen": "",
         "bal": "",
     },

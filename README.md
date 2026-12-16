@@ -1063,14 +1063,32 @@ process and a balancing process:
 ```python
 REGIONS = [
     {
-        "name": "WEU",
-        "locations": ["WEU", "RER", "DE", "FR", "NL", "BE", ...],
-        "gen": "<uuid of the generic production process of WEU>",
-        "bal": "<uuid of the balancing process of WEU>",
+        "name": "RER",
+        "locations": ["RER", "RER without CH", "UCTE", "DE", "FR", ...],
+        "gen": "<uuid of the generic production process of RER>",
+        "bal": "<uuid of the balancing process of RER>",
     },
     ...
 ]
 ```
+
+The script ships with six regions: `RER`, `RNA`, `CN`,
+`Asia without China`, `RoW` and `GLO`. These are the cuts a background database
+of the ecoinvent kind makes itself, so each one has utilities, transport
+and bulk chemicals of its own to link to. Finer political regions are
+tempting — Western and Eastern Europe, say — but the inventory does not
+have them: a handful of datasets carry such a code, everything else
+resolves to the same European aggregates as `RER`, and the result is two
+chains with different names and nearly the same numbers. Where a real
+difference inside a region matters, the honest way to show it is a single
+country with its own electricity and heat, not an invented aggregate. Add
+regions here with the codes your own background database carries.
+
+`RoW` and `GLO` are regions of their own and not only fallbacks: `RoW`
+holds the residual datasets of the database and `GLO` the global markets,
+with `RoW` and then Europe behind it for the flows that have no global
+market. A chain built with market providers is already the European
+variant, so taking `RER` out of the list leaves five copies to build.
 
 The direct impacts of a region sit in its generic production process, so
 every copy links that one instead of the generic process the chain was
@@ -1097,7 +1115,7 @@ another.
 The last process of each copy carries the report in its description:
 
 ```
-Regionalised for WEU.
+Regionalised for RER.
 14 of 19 background input(s) linked in the region, 4 through a fallback
 location, 1 kept the provider of the original chain.
 
