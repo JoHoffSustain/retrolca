@@ -216,7 +216,12 @@ def main():
     logging.basicConfig(
         level=logging.INFO, format="%(levelname)s %(name)s: %(message)s"
     )
-    ctx, err = retro.IpcContext.of(ipc.Client())
+    ctx, err = retro.IpcContext.of(
+        ipc.Client(),
+        provider_selector=retro.DefaultProviderSelector(
+            preferred_location="RER", prefer_market=True
+        ),
+    )
     assert ctx, err
 
     login = None
