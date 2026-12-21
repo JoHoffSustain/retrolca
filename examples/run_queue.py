@@ -9,9 +9,13 @@ to a folder of its own. A job never links what another job generated, so
 a chain does not end early in a process of another model and the results
 of the models stay comparable.
 
-Nothing is written outside openLCA: no files, no logs. A target that the
-job already built is skipped, so the queue can be stopped and started
-again.
+The queue writes one file, the name cache NAME_CACHE, and nothing else.
+The builder asks the naming service for the name of every reactant and
+product of every process it writes, so without a cache the same
+molecule is resolved over the network again for every process it
+appears in. Set NAME_CACHE to None to write no file at all. A target
+that the job already built is skipped, so the queue can be stopped and
+started again.
 """
 
 import logging
@@ -52,6 +56,11 @@ ASKCOS_LEVELS, ASKCOS_VARIANTS = 2, 3
 ROOT_DIR = Path(__file__).parent.parent
 ZYNTH_CONFIG = ROOT_DIR / "models/config.yml"
 ASKCOS_LOGIN = ROOT_DIR / "auth/remote-askcos.json"
+
+# The SQLite cache of the lookups of the naming service, kept between
+# runs so that a restarted queue does not resolve a molecule again.
+# None switches the cache off, and the queue then writes no file.
+NAME_CACHE = ROOT_DIR / "out/cached_names.db"
 
 # The model of a job that asks AiZynthFinder.
 AIZYNTH = "aizynth"
@@ -167,7 +176,9 @@ def built_by(builder, code: str, own: str) -> bool:
     return category == own or category.startswith(own + "/")
 
 
-def run(ctx: retro.IpcContext, job: Job, login) -> tuple[int, int, int]:
+def run(
+    ctx: retro.IpcContext, job: Job, login, naming: retro.NamingService
+) -> tuple[int, int, int]:
     """Builds every target with one job. Returns built, skipped, failed."""
     own = f"{ROOT}/{job.name()}"
     log.info(
@@ -190,6 +201,7 @@ def run(ctx: retro.IpcContext, job: Job, login) -> tuple[int, int, int]:
             protecting_groups=job.protecting_groups,
             gen_process=GEN_PROCESS,
             bal_process=BAL_PROCESS,
+            naming=naming,
             own_category=own,
             generated_root=ROOT,
         )
@@ -228,9 +240,19 @@ def main():
     if any(j.model != AIZYNTH for j in JOBS):
         login = retro.AskcosLogin.from_file(ASKCOS_LOGIN)
 
+    naming: retro.NamingService = retro.CIR()
+    if NAME_CACHE:
+        NAME_CACHE.parent.mkdir(parents=True, exist_ok=True)
+        naming = retro.CachingNamingService(NAME_CACHE, naming)
+
     results = []
-    for job in JOBS:
-        results.append((job, run(ctx, job, login)))
+    try:
+        for job in JOBS:
+            results.append((job, run(ctx, job, login, naming)))
+    finally:
+        close = getattr(naming, "close", None)
+        if close:
+            close()
 
     log.info("=== queue done ===")
     for job, (built, skipped, failed) in results:
