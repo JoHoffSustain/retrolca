@@ -442,6 +442,47 @@ caching_cir = r.CachingNamingService("out/cached_names.db", cir)
 name = caching_cir.get_name("CCCCN1CCCC1=O")
 ```
 
+An answer of the service is kept in that database between runs. A lookup
+that returned nothing is kept for the session only: a chemical that the
+service does not know would otherwise be asked for again in every process
+it appears in, while a service that was unreachable is asked again in the
+next run.
+
+
+### Naming a build afterwards
+
+A lookup costs a request per chemical, and the builder asks for the name of
+every reactant and product of every process it writes. On a run that builds
+many variants, of which most are deleted again in the cleanup, that is the
+slowest part of the run, and most of what it names is thrown away.
+
+`NoNaming`, or `naming=None` on the builder, switches the lookups off. Every
+chemical is then named by its SMILES code and the build needs no network.
+When the routes that are kept are chosen, the names are filled in over them:
+a flow whose name is still its own SMILES code is looked up, and the name it
+gets is carried into the processes and the reaction sources that quote it.
+
+```python
+import olca_ipc as ipc
+import retrolca as r
+
+ctx, _ = r.IpcContext.of(ipc.Client())
+naming = r.CachingNamingService("out/cached_names.db", r.CIR())
+
+report = r.name_smiles_named_flows(
+    ctx, naming, category="Retrosynthesis", dry_run=True
+)
+print(report)
+```
+
+A flow that was named while it was built, and a target that was built under
+a name of its own, are not touched: only a name that is exactly the SMILES
+code of the flow is replaced. `category` keeps the lookup to the generated
+processes; without it every flow of the database is read, which is slow on a
+database with a background in it. [examples/name_flows.py](examples/name_flows.py)
+runs it, and reports the chemicals the service could not resolve, which are
+the ones that keep their SMILES code.
+
 
 ## The Process Builder
 
@@ -633,7 +674,13 @@ When you create a `ProcessBuilder` it takes the following parameters:
   provided, the balancing flow will be added as an _avoided_ product output
   linked to that process.
 - `naming` (optional, default is a `CIR` instance) - The naming service as
-  described above.
+  described above. `None` switches the lookups off: every chemical is then
+  named by its SMILES code and the build needs no network at all. The
+  builder asks for the name of every reactant and product of every process
+  it writes, so on a run with many variants, of which most are deleted
+  again in the cleanup, the lookups take longer than the retrosynthesis
+  itself. The names of the routes that are kept are filled in afterwards;
+  see [naming a build afterwards](#naming-a-build-afterwards).
 - `yield_` (optional, default is `0.95`) - The reaction yield. The reactant
   inputs are the stoichiometric amounts divided by the yield, so that an
   excess of unreacted reactants remains (5.26% of the stoichiometric amount at
@@ -879,6 +926,15 @@ which resets the counters of the target as the end of a build does.
 several models in one run, each into a folder of its own, so that the
 routes of the models can be compared in openLCA.
 
+`NAME_WHILE_BUILDING` at the top of it switches the name lookups off. The
+builder asks the naming service for the name of every reactant and product
+of every process it writes, so on a queue of many chemicals with several
+variants each that is the slowest part of the run, and most of what it
+names is deleted again in the cleanup. Switched off, the build needs no
+network at all and every chemical is named by its SMILES code; the names
+are filled in afterwards, over the routes that are kept, with
+[examples/name_flows.py](examples/name_flows.py).
+
 <details>
 
 <summary>Setting up the jobs, and reading what came out</summary>
@@ -995,9 +1051,24 @@ openLCA to delete the other generated processes. If you are using the desktop ve
 openLCA, make sure to close and reopen the database to refresh it.
 
 
+### Naming the routes that are kept
+
+When the build ran without a naming service, every chemical carries its
+SMILES code as its name. [examples/name_flows.py](examples/name_flows.py)
+fills the names in, after the cleanup and before the costing, so that the
+chemicals that are deleted there are not looked up at all. A flow whose
+name is still its own SMILES code is resolved, and the name it gets is
+carried into the processes and the reaction sources that quote it; a flow
+that was named while it was built is left alone. Run it with `DRY_RUN` on
+first: it reports what it would write, and which chemicals the service
+could not resolve, which are the ones that keep their SMILES code. See
+[naming a build afterwards](#naming-a-build-afterwards) for the details.
+
+
 ### Costs of a generated chain
 
-A screening life cycle costing comes last, after the cleanup. Whether an
+A screening life cycle costing comes last, after the cleanup and the
+naming. Whether an
 input is bought or made depends on the final providers, and most of the
 generated processes are deleted again, so pricing them while they are
 written prices flows that are thrown away.

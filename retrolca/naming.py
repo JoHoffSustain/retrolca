@@ -82,6 +82,28 @@ class CIR(NamingService):
                 socket.setdefaulttimeout(previous)
 
 
+class NoNaming(NamingService):
+    """A naming service that looks nothing up.
+
+    Every chemical is then named by its SMILES code and the build needs no
+    network at all. This is for a run that generates many variants of a
+    route, of which most are deleted again: looking a name up costs a
+    request per chemical and the builder asks for one for every reactant
+    and product of every process it writes, so the lookups of a large run
+    take longer than the retrosynthesis itself.
+
+    The names are filled in afterwards, over the routes that are kept,
+    with `retrolca.renaming.name_smiles_named_flows`.
+    """
+
+    def __init__(self):
+        self.id = "none"
+
+    @override
+    def get_info(self, smiles: str) -> NamingInfo | None:
+        return None
+
+
 def _cas_list(mol: cirpy.Molecule) -> list[str]:
     try:
         cas = mol.cas

@@ -10,8 +10,8 @@ import olca_schema as o
 from rdkit import Chem
 from rdkit.Chem import Draw
 
-from . import losses, oipc, rings, smiles, tool
-from .naming import CIR, NamingService
+from . import losses, oipc, renaming, rings, smiles, tool
+from .naming import CIR, NamingService, NoNaming
 from .res import Res, nil, unwrap
 
 log = logging.getLogger(__name__)
@@ -118,7 +118,7 @@ class ProcessBuilder:
         missing_reagent_flow: bool = True,
         gen_process: str | None = None,
         bal_process: str | None = None,
-        naming: NamingService = CIR(),
+        naming: NamingService | None = CIR(),
         yield_: float | None = 0.95,
         yield_per_process: bool = False,
         emission_share: float = 0.05,
@@ -251,7 +251,13 @@ class ProcessBuilder:
             naming:
                 The naming service that should be used to translate SMILES codes
                 into names of chemicals. By default CIR is used if not specified
-                otherwise.
+                otherwise. `None` switches the lookups off: every chemical is
+                then named by its SMILES code and the build needs no network.
+                This is the faster way to build many variants, of which most
+                are deleted again in the cleanup, as the builder asks for the
+                name of every reactant and product of every process it writes.
+                The names of the routes that are kept are filled in afterwards
+                with `retrolca.renaming.name_smiles_named_flows`.
             yield_:
                 The reaction yield, default 0.95. The reactant inputs are the
                 stoichiometric amounts divided by the yield. The value is
@@ -401,7 +407,11 @@ class ProcessBuilder:
         else:
             self.__waste_is_bal = False
         self.waste_provider = waste_provider
-        self.naming = naming
+        # None switches the lookups off: every chemical is then named
+        # by its SMILES code and the build needs no network
+        self.naming: NamingService = (
+            naming if naming is not None else NoNaming()
+        )
 
         self.yield_model: losses.YieldModel | None = None
         if yield_ is not None:
@@ -410,7 +420,7 @@ class ProcessBuilder:
                 yield_,
                 emission_share,
                 waste_provider,
-                naming,
+                self.naming,
                 all_flows,
                 yield_per_process=yield_per_process,
                 dq_entry=dq_entry,
@@ -1893,12 +1903,7 @@ class ProcessBuilder:
         flow.other_properties = props
         props["SMILES"] = smiles_code
         props["MolarMass"] = mw
-        if info:
-            flow.formula = info.formula
-            if info.inchi:
-                props["InChI-String"] = info.inchi
-            if info.inchi_key:
-                props["InChI-Key"] = info.inchi_key
+        renaming.apply_identifiers(flow, info)
 
         self.ctx.client.put(flow)
         return flow, nil
