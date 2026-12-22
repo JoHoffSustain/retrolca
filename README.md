@@ -1065,6 +1065,82 @@ could not resolve, which are the ones that keep their SMILES code. See
 [naming a build afterwards](#naming-a-build-afterwards) for the details.
 
 
+### How much of a chain is grounded
+
+An input of a generated process either has a provider in the background,
+which gives it an upstream burden, or is provided by another generated
+process, which pushes the question one level down, or has no provider at
+all. Only the last is a gap, and it is silent: it contributes nothing, so
+the result is biased low by exactly what is missing behind it, with no
+error and nothing in the result to mark it.
+
+`coverage_of` reports three things and never adds them up, because the
+share of the inputs by count, by mass and by the atoms of the target are
+three different numbers on the same chain and they come apart exactly
+when it matters.
+
+```python
+import olca_ipc as ipc
+import retrolca as r
+
+ctx, _ = r.IpcContext.of(ipc.Client())
+result = r.coverage_of(
+    ctx, "Retrosynthesis/aizynth/paracetamol", max_levels=5
+)
+print(result)
+for gap in result.worst(5):
+    print(gap.flow, gap.mass, gap.reason, gap.remedy())
+```
+
+* `mass_coverage` is the share of the boundary mass that is grounded, on
+  the chain scaled to one kilogram of the target. The mass of an internal
+  input is not counted on either side, as it reappears as the inputs of
+  the process that makes it. This is what predicts how wrong the LCIA is.
+* `skeletal_coverage` is the share of the carbon atoms of the target
+  whose origin reaches a grounded flow. It is off by default, costs a
+  maximum common substructure per input, and is an approximation: the
+  common substructure is not an atom mapping, and an atom that comes from
+  a generated input is weighted by how far that input grounds its own
+  skeleton rather than followed atom by atom.
+* `gaps` is the list itself. It is the only one of the three that says
+  what to do, and in practice it is what you will read.
+
+The two percentages disagree in a useful way. A route whose carbon
+skeleton is fully traced but that needs three kilograms of an unlinked
+chlorinating agent scores high on the skeleton and low on the mass: the
+origin of the molecule is explained and the inventory is badly
+incomplete. A route missing the provenance of one methyl group scores the
+other way round. High skeletal with low mass means reagents and solvents
+are missing; low skeletal with high mass means the backbone runs into a
+dead end that happens to be light.
+
+Why a gap is open matters more than how big it is, and only part of it
+can be told afterwards. A `missing_reagent` names itself and is the
+builder's own placeholder, which never closes on its own: replacing it is
+a modelling decision. A gap on a process at the depth the build ran to is
+reported as `depth` when `max_levels` is given, and raising the limit
+closes it. Everything else is `unresolved`: whether the tool returned no
+reaction, every reaction was a protecting-group step, or nothing in the
+background makes the chemical cannot be read off the result, and the
+build report does not separate them either. Telling them apart would mean
+recording the reason while the chain is built.
+
+A percentage describes the gap but does not say what it costs. For that,
+calculate the winner as built, copy it, link every open input to the
+generic production process the builder already takes as `gen_process`,
+and recalculate: the difference per impact category is the blind spot in
+impact units rather than in mass. A chain at 91% mass coverage whose
+difference is 3% is publishable with a footnote; the same 91% with 40% is
+not a result yet.
+
+[examples/coverage_report.py](examples/coverage_report.py) runs this over
+every chain of a job, worst first. `apply_dq_entry` can write the measured
+coverage into the completeness indicator of the data quality entry, in
+place of the flat `(5;5;5;5;5)` the builder writes, which is the one place
+in the output that openLCA carries through to a result without a method of
+its own.
+
+
 ### Costs of a generated chain
 
 A screening life cycle costing comes last, after the cleanup and the

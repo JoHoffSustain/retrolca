@@ -1,5 +1,14 @@
 from .askcos import AskcosClient, AskcosLogin, AskcosModel
 from .builder import ProcessBuilder
+from .coverage import (
+    Coverage,
+    Gap,
+    apply_dq_entry,
+    chain_categories,
+    coverage_of,
+    dq_completeness,
+    dq_entry,
+)
 from .naming import (
     CIR,
     CachingNamingService,
@@ -25,8 +34,10 @@ __all__ = [
     "CachingRetroTool",
     "CIR",
     "CachingNamingService",
+    "Coverage",
     "DefaultProviderSelector",
     "FlowIndex",
+    "Gap",
     "IpcContext",
     "NamingInfo",
     "NamingService",
@@ -40,5 +51,10 @@ __all__ = [
     "ZynthConfig",
     "ZynthClient",
     "ZynthTool",
+    "apply_dq_entry",
+    "chain_categories",
+    "coverage_of",
+    "dq_completeness",
+    "dq_entry",
     "name_smiles_named_flows",
 ]
