@@ -1,20 +1,21 @@
 """Builds a list of chemicals with several retrosynthesis models.
 
+The file is not called queue.py: a module of that name in this folder
+shadows the queue module of the standard library for every script that
+is started from it, and the libraries below olca-ipc import that one.
+
 Every job in the queue is one model with its own settings, and it writes
 to a folder of its own. A job never links what another job generated, so
 a chain does not end early in a process of another model and the results
 of the models stay comparable.
 
+The queue writes one file, the name cache NAME_CACHE, and nothing else.
 The builder asks the naming service for the name of every reactant and
-product of every process it writes, which is the slowest part of a run
-with many variants. NAME_WHILE_BUILDING switches the lookups off, and
-the names are then filled in afterwards over the routes that are kept,
-with examples/name_flows.py.
-
-Nothing is written into the project folder. The one file the queue
-writes is the cache of the names, in the home folder, and only while the
-lookups are on. A target that the job already built is skipped, so the
-queue can be stopped and started again.
+product of every process it writes, so without a cache the same
+molecule is resolved over the network again for every process it
+appears in. Set NAME_CACHE to None to write no file at all. A target
+that the job already built is skipped, so the queue can be stopped and
+started again.
 """
 
 import logging
@@ -56,21 +57,10 @@ ROOT_DIR = Path(__file__).parent.parent
 ZYNTH_CONFIG = ROOT_DIR / "models/config.yml"
 ASKCOS_LOGIN = ROOT_DIR / "auth/remote-askcos.json"
 
-# Look the names of the chemicals up while the routes are built. The
-# builder asks for the name of every reactant and product of every
-# process it writes, so this is the slowest part of a run with many
-# variants, and most of what it names is deleted again in the cleanup.
-# Switched off, every chemical is named by its SMILES code and the build
-# needs no network at all; the names are filled in afterwards over the
-# routes that are kept, with examples/name_flows.py.
-NAME_WHILE_BUILDING = True
-
-# The cache of the names, used only while the lookups are on. It is kept
-# outside the project folder, so that it is not committed and so that it
-# survives a fresh checkout, and between runs, so that a restarted queue
-# does not look a name up again. None switches the cache off, and the
-# queue writes no file.
-NAME_CACHE = Path.home() / ".retrolca/names.db"
+# The SQLite cache of the lookups of the naming service, kept between
+# runs so that a restarted queue does not resolve a molecule again.
+# None switches the cache off, and the queue then writes no file.
+NAME_CACHE = ROOT_DIR / "out/cached_names.db"
 
 # The model of a job that asks AiZynthFinder.
 AIZYNTH = "aizynth"
@@ -187,10 +177,7 @@ def built_by(builder, code: str, own: str) -> bool:
 
 
 def run(
-    ctx: retro.IpcContext,
-    job: Job,
-    login,
-    naming: retro.NamingService | None,
+    ctx: retro.IpcContext, job: Job, login, naming: retro.NamingService
 ) -> tuple[int, int, int]:
     """Builds every target with one job. Returns built, skipped, failed."""
     own = f"{ROOT}/{job.name()}"
@@ -253,18 +240,10 @@ def main():
     if any(j.model != AIZYNTH for j in JOBS):
         login = retro.AskcosLogin.from_file(ASKCOS_LOGIN)
 
-    naming: retro.NamingService | None = None
-    if NAME_WHILE_BUILDING:
-        naming = retro.CIR()
-        if NAME_CACHE:
-            NAME_CACHE.parent.mkdir(parents=True, exist_ok=True)
-            naming = retro.CachingNamingService(NAME_CACHE, naming)
-    else:
-        log.info(
-            "The names are not looked up; every chemical is named by its "
-            "SMILES code. Run examples/name_flows.py over the routes that "
-            "are kept."
-        )
+    naming: retro.NamingService = retro.CIR()
+    if NAME_CACHE:
+        NAME_CACHE.parent.mkdir(parents=True, exist_ok=True)
+        naming = retro.CachingNamingService(NAME_CACHE, naming)
 
     results = []
     try:
