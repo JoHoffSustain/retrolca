@@ -55,6 +55,12 @@ class CachingRetroTool(RetroTool):
     def __init__(self, path: str | PathLike, tool: RetroTool):
         self.tool = tool
         self.id = f"{tool.id}/cached"
+        # the process builder reads the ring availability off the tool to
+        # share its lookup with it; without this the wrapped tool would
+        # lose it and no ring system would count as available
+        availability = getattr(tool, "ring_availability", None)
+        if availability is not None:
+            self.ring_availability = availability
         self.conn = sqlite3.connect(path)
         self.conn.execute(
             """
