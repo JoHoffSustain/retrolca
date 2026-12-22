@@ -102,6 +102,11 @@ class _Counters:
     """The processes that do not close by mass: name, gap in kg, reason."""
 
 
+# Molecular hydrogen, in the two ways it is written: RDKit
+# canonicalises [HH] and [H][H] to different strings, and a
+# decorator can have written either of them onto the flow.
+_HYDROGEN_CODES = ("[HH]", "[H][H]")
+
 class ProcessBuilder:
     def __init__(
         self,
@@ -917,6 +922,36 @@ class ProcessBuilder:
                 return 0  # an atom that does not leave with hydrogen
         return carried
 
+    def __link_hydrogen(self, process: o.Process, amount: float) -> bool:
+        """Links a gap of hydrogen alone to hydrogen of the background.
+
+        A reaction that is short of hydrogen and of nothing else is a
+        reduction, and the reagent is hydrogen. The amount does not
+        change: the gap is the mass of the hydrogen atoms the product
+        carries, and that is the mass the hydrogen brings, whether the
+        gap is written H2 or H4.
+
+        Returns False when the background has no hydrogen with a SMILES
+        code, so that the caller falls back to the placeholder.
+        """
+        provider: o.TechFlow | None = None
+        for code in _HYDROGEN_CODES:
+            provider = self.providers.get(code)
+            if provider is not None:
+                break
+        if provider is None or provider.flow is None:
+            return False
+        inp = o.new_input(
+            process, unwrap(provider.flow), amount, self.ctx.kg
+        )
+        inp.flow_property = self.ctx.mass.to_ref()
+        inp.default_provider = provider.provider
+        inp.description = (
+            "hydrogen as the reagent of a reaction that is short of "
+            "hydrogen alone; the retrosynthesis tool did not return it"
+        )
+        return True
+
     def __add_missing_reagent(
         self,
         process: o.Process,
@@ -937,6 +972,22 @@ class ProcessBuilder:
             return 0.0
         amount = mass / mm
         formula = smiles.formula_of(missing)
+
+        # a gap of hydrogen alone has a reagent that needs no placeholder
+        if set(missing) == {"H"} and self.__link_hydrogen(process, amount):
+            process.other_properties = process.other_properties or {}
+            process.other_properties["Retrosynthesis-Inferred-Reagent"] = (
+                formula
+            )
+            log.info(
+                "The reactants of '%s' are short of %s; hydrogen of the "
+                "background is linked as the reagent, %.5f kg",
+                process.name,
+                _atoms(missing),
+                amount,
+            )
+            return amount
+
         flow = self.__reagent_flows.get(formula)
         if flow is None:
             flow = o.new_product(f"missing reagent, {formula}", self.ctx.mass)
