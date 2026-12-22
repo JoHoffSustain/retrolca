@@ -102,8 +102,19 @@ def _str(v: Any) -> str | None:
 
 
 class CachingNamingService(NamingService):
+    """Caches the answers of a naming service in an SQLite database.
+
+    An answer is kept between runs. A lookup that returned nothing is kept
+    for the session only: a chemical that the service does not know would
+    otherwise be asked for again in every process it appears in, while a
+    service that was unreachable is asked again in the next run.
+    """
+
     def __init__(self, path: str | PathLike, service: NamingService):
         self.service = service
+        # what was already resolved in this session, a lookup that
+        # returned nothing included
+        self.__session: dict[str, NamingInfo | None] = {}
         self.id = f"{service.id}/cached"
         self.conn = sqlite3.connect(path)
         self.conn.execute(
@@ -119,18 +130,27 @@ class CachingNamingService(NamingService):
     @override
     def get_info(self, smiles: str) -> NamingInfo | None:
         key = self.__key_of(smiles)
+        if key in self.__session:
+            return self.__session[key]
+
         cached = self.__lookup(key)
         if cached and cached.smiles != smiles:
             cached = None
         # entries cached before CAS numbers were collected are looked up again
         if cached and cached.cas is not None:
-            return cached
+            return self.__remember(key, cached)
 
         info = self.service.get_info(smiles)
         if not info:
-            return cached
+            return self.__remember(key, cached)
 
         self.__store(key, info)
+        return self.__remember(key, info)
+
+    def __remember(
+        self, key: str, info: NamingInfo | None
+    ) -> NamingInfo | None:
+        self.__session[key] = info
         return info
 
     def close(self):
