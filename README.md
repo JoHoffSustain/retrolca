@@ -769,7 +769,13 @@ and the expansion policy of its reaction, e.g.
 `score=0.0357 feasibility=0.9999 policy=uspto`, so that it can be seen in
 openLCA which model proposed the route. The same values are stored as the
 additional properties `Retrosynthesis-Score`, `Retrosynthesis-Feasibility`
-and `Retrosynthesis-Policy`.
+and `Retrosynthesis-Policy`. With `coverage=True` the description also
+carries `mass_coverage=`, and a process that has an input nothing
+provides says how much of what enters it that is. The variants of the
+target carry it in their name as well, as
+`... | variant 3 | c = 0.0000 | coverage = 1.00`, since the name is what
+is read in the tree of openLCA and those variants are the routes there is
+a choice between.
 
 Where several processes produce a chemical, the provider that is linked is
 selected by `DefaultProviderSelector`, which prefers a market over a

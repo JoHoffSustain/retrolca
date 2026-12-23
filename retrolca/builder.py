@@ -367,6 +367,9 @@ class ProcessBuilder:
         # grounded and open mass per kg of product, by SMILES code,
         # of the variant that was registered as the provider
         self.__coverage_per_kg: dict[str, tuple[float, float]] = {}
+        # the reaction source of the process being built, so that its
+        # name can follow the name of the process when that changes
+        self.__pending_source: o.Source | None = None
         self.generated_root = generated_root or (
             own_category.split("/")[0] if own_category else None
         )
@@ -778,10 +781,28 @@ class ProcessBuilder:
             # the path filter could not cut the cycle.
             if self.coverage:
                 boundary = grounded_mass + open_mass
+                share = grounded_mass / boundary if boundary > 0 else 1.0
                 process.other_properties = process.other_properties or {}
                 process.other_properties["Retrosynthesis-Mass-Coverage"] = (
-                    grounded_mass / boundary if boundary > 0 else 1.0
+                    share
                 )
+                # openLCA shows the description but not the additional
+                # properties, so the number goes into both, beside the
+                # score and the feasibility of the reaction
+                process.description = (
+                    f"{process.description or ''} "
+                    f"mass_coverage={share:.4f}"
+                ).strip()
+                if level == 0:
+                    self.__add_coverage_to_name(process, share)
+                if open_mass > 0:
+                    process.description += (
+                        f"\n\nOf the {boundary:.4g} kg that enters this "
+                        f"process per kg of its product, {open_mass:.4g} kg "
+                        "comes from an input that nothing provides, so it "
+                        "carries no upstream burden and the result is "
+                        "biased low by what is missing behind it."
+                    )
             self.ctx.client.put(process)
             self.__count.processes += 1
             if variant == 1:
@@ -801,6 +822,28 @@ class ProcessBuilder:
                 self.__log_coverage(processes)
             self.log_report()
         return processes
+
+    def __add_coverage_to_name(self, process: o.Process, share: float):
+        """Puts the coverage into the name of a variant of the target.
+
+        Only the target carries it, as its variants are the routes there
+        is a choice between and the name is what is read in the tree of
+        openLCA. The reaction source quotes the name of the process in
+        its own name and in its description, and it was written before
+        the coverage was known, so it is written again here rather than
+        left pointing at a name that no longer exists.
+        """
+        old_name = process.name or ""
+        process.name = f"{old_name} | coverage = {share:.2f}"
+        source = self.__pending_source
+        if source is None:
+            return
+        source.name = f"Reaction scheme for {process.name}"
+        if source.description:
+            source.description = source.description.replace(
+                old_name, process.name
+            )
+        self.ctx.client.put(source)
 
     def __log_coverage(self, processes: list[o.Process]) -> None:
         """Reports the variants of a target with c and their coverage.
@@ -1912,6 +1955,7 @@ class ProcessBuilder:
         reaction: tool.Reaction,
         category: str | None,
     ):
+        self.__pending_source = None
         image_data = self.__reaction_image(smiles_code, reaction)
         if not image_data:
             return
@@ -1923,6 +1967,7 @@ class ProcessBuilder:
             "an image showing the reactant molecules together with the product "
             "molecule."
         )
+        self.__pending_source = source
         source_ref = self.ctx.client.put(source)
         if not source_ref:
             log.error("Failed to create reaction source for %s", process.name)
