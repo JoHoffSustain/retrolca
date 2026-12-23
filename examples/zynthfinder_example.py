@@ -10,6 +10,11 @@ import retrolca as retro
 # the background flows have to document one.
 COSTS = False
 
+# Measure while building how much of the mass that enters each
+# process comes from a provider, and write the share onto the process
+# as Retrosynthesis-Mass-Coverage. It costs no request of its own.
+COVERAGE = True
+
 # The category this run writes to. With it, the builder does not link
 # what a run of another retrosynthesis model generated, so that the
 # results of two models stay comparable.
@@ -31,6 +36,7 @@ def main():
         gen_process="83083965-4104-4c87-88af-bc200b6a520c",
         bal_process="4ad86534-aba4-3106-ac12-81e322834704",
         costs=COSTS,
+        coverage=COVERAGE,
         own_category=CATEGORY,
     )
     builder.build(

@@ -60,6 +60,16 @@ ROOT_DIR = Path(__file__).parent.parent
 ZYNTH_CONFIG = ROOT_DIR / "models/config.yml"
 ASKCOS_LOGIN = ROOT_DIR / "auth/remote-askcos.json"
 
+# Measure while building how much of the mass that enters each process
+# comes from a provider and how much from an input that nothing
+# provides, and write the share onto the process as
+# Retrosynthesis-Mass-Coverage. The builder knows the provider of every
+# input at the moment it links it, so this costs no request of its own;
+# switch it off if a run shows otherwise. The same number can be read
+# back afterwards with examples/coverage_report.py, which is what to use
+# once a chain has been relinked by hand.
+MEASURE_COVERAGE = True
+
 # Look the names of the chemicals up while the routes are built. The
 # builder asks for the name of every reactant and product of every
 # process it writes, so this is the slowest part of a run with many
@@ -215,6 +225,7 @@ def run(
             max_levels=job.n_levels(),
             max_variants=job.n_variants(),
             costs=job.costs,
+            coverage=MEASURE_COVERAGE,
             protecting_groups=job.protecting_groups,
             gen_process=GEN_PROCESS,
             bal_process=BAL_PROCESS,
